@@ -277,6 +277,7 @@ function Update-CheckJob {
         $script:checkRunspacePool.Close()
         $script:checkRunspacePool.Dispose()
         $script:checkRunspacePool = $null
+        $script:hasCompletedUpdateScan = $true
         $updated = $true
     }
 
@@ -313,7 +314,7 @@ function Show-MainMenu {
     else {
         Write-Host '[V] Verifica aggiornamenti'
     }
-    Write-Host '[A] Aggiorna tutti'
+    Write-Host '[A] Aggiorna tutti (dopo V)'
     Write-Host '[X] Esci'
 }
 
@@ -372,6 +373,7 @@ foreach ($composeFile in $script:composeFiles) {
     $script:updateStatuses[$composeFile] = 'Non verificato'
 }
 $script:checkRunspacePool = $null
+$script:hasCompletedUpdateScan = $false
 $script:checkTasks = New-Object 'System.Collections.Generic.List[object]'
 
 try {
@@ -402,6 +404,7 @@ try {
                 $script:updateStatuses[$composeFile] = 'Verifica in corso'
             }
 
+            $script:hasCompletedUpdateScan = $false
             try {
                 Start-UpdateChecks
             }
@@ -417,16 +420,45 @@ try {
 
         $updateAll = $selection -eq 'A'
         if ($updateAll) {
-            $selectedFolders = @($script:folders)
-            if ($selectedFolders.Count -eq 0) {
+            if ($script:folders.Count -eq 0) {
                 Write-Host 'Nessuna cartella da aggiornare.' -ForegroundColor Yellow
                 Read-Host 'Premi Invio per continuare' | Out-Null
                 continue
             }
 
+            if ($null -ne $script:checkRunspacePool) {
+                Write-Host 'La verifica avviata con V è ancora in corso. Attendi il completamento prima di usare A.' -ForegroundColor Yellow
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
+            }
+
+            if (-not $script:hasCompletedUpdateScan) {
+                Write-Host 'Prima di usare A, esegui V e attendi il completamento della scansione.' -ForegroundColor Yellow
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
+            }
+
+            $script:hasCompletedUpdateScan = $false
+            $selectedFolders = @(
+                $script:folders | Where-Object {
+                    $composeFile = Join-Path $_.FullName 'docker-compose.yml'
+                    $script:updateStatuses[$composeFile] -eq 'Aggiornamento disponibile'
+                }
+            )
+            if ($selectedFolders.Count -eq 0) {
+                Write-Host 'Nessun aggiornamento disponibile nelle cartelle scansionate.' -ForegroundColor Green
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
+            }
+
+            Write-Host 'Cartelle con aggiornamenti disponibili:'
+            foreach ($folder in $selectedFolders) {
+                Write-Host "- $($folder.Name)"
+            }
+
             $action = 'Update'
             while ($true) {
-                $backupChoice = Read-Host 'Creare un backup ZIP per tutte le cartelle? (S/N)'
+                $backupChoice = Read-Host 'Creare un backup ZIP per tutte le cartelle da aggiornare? (S/N)'
                 if ($null -eq $backupChoice) {
                     break
                 }
@@ -515,6 +547,17 @@ try {
             Read-Host 'Premi Invio per tornare alla lista delle cartelle' | Out-Null
             continue
         }
+
+        if ($null -ne $script:checkRunspacePool) {
+            Write-Host 'Attendo il completamento della verifica prima di proseguire...'
+            while ($null -ne $script:checkRunspacePool) {
+                Update-CheckJob | Out-Null
+                if ($null -ne $script:checkRunspacePool) {
+                    Start-Sleep -Milliseconds 150
+                }
+            }
+        }
+        $script:hasCompletedUpdateScan = $false
 
         foreach ($selectedFolder in $selectedFolders) {
             if ($action -eq 'Update') {
@@ -612,13 +655,6 @@ try {
             }
 
             if ($action -eq 'Update') {
-                while ($null -ne $script:checkRunspacePool) {
-                    Update-CheckJob | Out-Null
-                    if ($null -ne $script:checkRunspacePool) {
-                        Start-Sleep -Milliseconds 150
-                    }
-                }
-
                 $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
                 Write-Host "Verifica aggiornamenti per $($selectedFolder.Name)..."
                 $status = Get-UpdateStatus -ComposeFile $composeFile
