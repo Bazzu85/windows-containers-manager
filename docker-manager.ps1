@@ -313,6 +313,7 @@ function Show-MainMenu {
     else {
         Write-Host '[V] Verifica aggiornamenti'
     }
+    Write-Host '[A] Aggiorna tutti'
     Write-Host '[X] Esci'
 }
 
@@ -345,7 +346,7 @@ function Read-MenuSelection {
                     Write-Host "`b `b" -NoNewline
                 }
             }
-            elseif ($key.KeyChar -match '^[0-9vVxX]$') {
+            elseif ($key.KeyChar -match '^[0-9aAvVxX]$') {
                 $inputBuffer += $key.KeyChar
                 Write-Host $key.KeyChar -NoNewline
             }
@@ -414,51 +415,85 @@ try {
             continue
         }
 
-        $selectedNumber = 0
-        if (-not [int]::TryParse($selection, [ref]$selectedNumber)) {
-            Write-Host 'Scelta non valida.' -ForegroundColor Red
-            Read-Host 'Premi Invio per continuare' | Out-Null
-            continue
-        }
-
-        if ($selectedNumber -lt 1 -or $selectedNumber -gt $script:folders.Count) {
-            Write-Host 'Scelta non valida.' -ForegroundColor Red
-            Read-Host 'Premi Invio per continuare' | Out-Null
-            continue
-        }
-
-        $selectedFolder = $script:folders[$selectedNumber - 1]
-        $action = $null
-        while ($null -eq $action) {
-            Clear-Host
-            Write-Host "Cartella selezionata: $($selectedFolder.Name)"
-            Write-Host '[1] docker compose up'
-            Write-Host '[2] docker compose up -d'
-            Write-Host '[3] Aggiorna immagine, ricrea il container e pulisci'
-            Write-Host '[4] Verifica aggiornamenti per questa cartella'
-            Write-Host '[0] Torna alla lista'
-            $actionSelection = Read-Host 'Scelta'
-            if ($null -eq $actionSelection) {
-                $action = 'Back'
-                break
+        $updateAll = $selection -eq 'A'
+        if ($updateAll) {
+            $selectedFolders = @($script:folders)
+            if ($selectedFolders.Count -eq 0) {
+                Write-Host 'Nessuna cartella da aggiornare.' -ForegroundColor Yellow
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
             }
-            $actionSelection = $actionSelection.Trim()
 
-            switch ($actionSelection) {
-                '0' { $action = 'Back' }
-                '1' { $action = 'Up' }
-                '2' { $action = 'Detached' }
-                '3' { $action = 'Update' }
-                '4' { $action = 'Check' }
-                default {
-                    Write-Host 'Scelta non valida.' -ForegroundColor Red
-                    Read-Host 'Premi Invio per continuare' | Out-Null
+            $action = 'Update'
+            while ($true) {
+                $backupChoice = Read-Host 'Creare un backup ZIP per tutte le cartelle? (S/N)'
+                if ($null -eq $backupChoice) {
+                    break
+                }
+
+                $backupChoice = $backupChoice.Trim().ToUpperInvariant()
+                if ($backupChoice -in @('S', 'SI', 'N', 'NO')) {
+                    break
+                }
+                Write-Host 'Inserisci S oppure N.' -ForegroundColor Yellow
+            }
+
+            if ($backupChoice -notin @('S', 'SI', 'N', 'NO')) {
+                Write-Host 'Aggiornamento annullato.' -ForegroundColor Yellow
+                Read-Host 'Premi Invio per tornare alla lista delle cartelle' | Out-Null
+                continue
+            }
+            $backupAll = $backupChoice -in @('S', 'SI')
+        }
+        else {
+            $selectedNumber = 0
+            if (-not [int]::TryParse($selection, [ref]$selectedNumber)) {
+                Write-Host 'Scelta non valida.' -ForegroundColor Red
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
+            }
+
+            if ($selectedNumber -lt 1 -or $selectedNumber -gt $script:folders.Count) {
+                Write-Host 'Scelta non valida.' -ForegroundColor Red
+                Read-Host 'Premi Invio per continuare' | Out-Null
+                continue
+            }
+
+            $selectedFolder = $script:folders[$selectedNumber - 1]
+            $action = $null
+            while ($null -eq $action) {
+                Clear-Host
+                Write-Host "Cartella selezionata: $($selectedFolder.Name)"
+                Write-Host '[1] docker compose up'
+                Write-Host '[2] docker compose up -d'
+                Write-Host '[3] Aggiorna immagine, ricrea il container e pulisci'
+                Write-Host '[4] Verifica aggiornamenti per questa cartella'
+                Write-Host '[0] Torna alla lista'
+                $actionSelection = Read-Host 'Scelta'
+                if ($null -eq $actionSelection) {
+                    $action = 'Back'
+                    break
+                }
+                $actionSelection = $actionSelection.Trim()
+
+                switch ($actionSelection) {
+                    '0' { $action = 'Back' }
+                    '1' { $action = 'Up' }
+                    '2' { $action = 'Detached' }
+                    '3' { $action = 'Update' }
+                    '4' { $action = 'Check' }
+                    default {
+                        Write-Host 'Scelta non valida.' -ForegroundColor Red
+                        Read-Host 'Premi Invio per continuare' | Out-Null
+                    }
                 }
             }
-        }
 
-        if ($action -eq 'Back') {
-            continue
+            if ($action -eq 'Back') {
+                continue
+            }
+
+            $selectedFolders = @($selectedFolder)
         }
 
         if ($action -eq 'Check') {
@@ -481,112 +516,123 @@ try {
             continue
         }
 
-        if ($action -eq 'Update') {
-            while ($true) {
-                $backupChoice = Read-Host 'Creare prima un backup ZIP completo della cartella? (S/N)'
-                if ($null -eq $backupChoice) {
-                    break
-                }
-
-                $backupChoice = $backupChoice.Trim().ToUpperInvariant()
-                if ($backupChoice -in @('S', 'SI', 'N', 'NO')) {
-                    break
-                }
-                Write-Host 'Inserisci S oppure N.' -ForegroundColor Yellow
-            }
-
-            if ($backupChoice -notin @('S', 'SI', 'N', 'NO')) {
-                Write-Host 'Aggiornamento annullato.' -ForegroundColor Yellow
-                Read-Host 'Premi Invio per tornare alla lista delle cartelle' | Out-Null
-                continue
-            }
-
-            if ($backupChoice -in @('S', 'SI')) {
-                Write-Host 'Creazione backup ZIP completo...'
-                try {
-                    $backupPath = New-FolderBackup -Folder $selectedFolder
-                    Write-Host "Backup creato: $backupPath" -ForegroundColor Green
-                }
-                catch {
-                    Write-Host "Backup o ripristino dei container non riuscito; aggiornamento annullato: $($_.Exception.Message)" -ForegroundColor Red
-                    Read-Host 'Premi Invio per tornare alla lista delle cartelle' | Out-Null
-                    continue
-                }
-            }
-        }
-
-        Push-Location $selectedFolder.FullName
-        try {
-            if ($action -eq 'Up') {
-                Write-Host 'Esecuzione: docker compose up'
-                & docker compose up
-                if ($LASTEXITCODE -eq 0) {
-                    Write-Host 'Comando completato.'
+        foreach ($selectedFolder in $selectedFolders) {
+            if ($action -eq 'Update') {
+                if ($updateAll -and $backupAll) {
+                    $backupChoice = 'S'
                 }
                 else {
-                    Write-Host 'Errore durante docker compose up.' -ForegroundColor Red
-                }
-            }
-            elseif ($action -eq 'Detached') {
-                Write-Host 'Esecuzione: docker compose up -d'
-                & docker compose up -d
-                if ($LASTEXITCODE -eq 0) {
-                    Write-Host 'Container avviati/ricreati in background.'
-                }
-                else {
-                    Write-Host 'Errore durante docker compose up -d.' -ForegroundColor Red
-                }
-            }
-            else {
-                Write-Host '[1/3] Scaricamento nuove immagini...'
-                & docker compose pull
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Host 'Errore durante docker compose pull.' -ForegroundColor Red
-                }
-                else {
-                    Write-Host '[2/3] Ricreazione container...'
-                    & docker compose up -d
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host 'Errore durante docker compose up -d.' -ForegroundColor Red
-                    }
-                    else {
-                        Write-Host '[3/3] Pulizia immagini non utilizzate...'
-                        & docker image prune -f
-                        if ($LASTEXITCODE -eq 0) {
-                            Write-Host 'Aggiornamento completato con successo.'
+                    while ($true) {
+                        if ($updateAll) {
+                            $prompt = "Creare un backup ZIP per $($selectedFolder.Name)? (S/N)"
                         }
                         else {
-                            Write-Host 'Errore durante la pulizia delle immagini.' -ForegroundColor Red
+                            $prompt = 'Creare prima un backup ZIP completo della cartella? (S/N)'
+                        }
+                        $backupChoice = Read-Host $prompt
+                        if ($null -eq $backupChoice) {
+                            break
+                        }
+
+                        $backupChoice = $backupChoice.Trim().ToUpperInvariant()
+                        if ($backupChoice -in @('S', 'SI', 'N', 'NO')) {
+                            break
+                        }
+                        Write-Host 'Inserisci S oppure N.' -ForegroundColor Yellow
+                    }
+                }
+
+                if ($backupChoice -notin @('S', 'SI', 'N', 'NO')) {
+                    Write-Host 'Aggiornamento annullato.' -ForegroundColor Yellow
+                    break
+                }
+
+                if ($backupChoice -in @('S', 'SI')) {
+                    Write-Host "Creazione backup ZIP completo per $($selectedFolder.Name)..."
+                    try {
+                        $backupPath = New-FolderBackup -Folder $selectedFolder
+                        Write-Host "Backup creato: $backupPath" -ForegroundColor Green
+                    }
+                    catch {
+                        Write-Host "Backup o ripristino dei container non riuscito; aggiornamento di $($selectedFolder.Name) annullato: $($_.Exception.Message)" -ForegroundColor Red
+                        continue
+                    }
+                }
+            }
+
+            Push-Location $selectedFolder.FullName
+            try {
+                if ($action -eq 'Up') {
+                    Write-Host 'Esecuzione: docker compose up'
+                    & docker compose up
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Host 'Comando completato.'
+                    }
+                    else {
+                        Write-Host 'Errore durante docker compose up.' -ForegroundColor Red
+                    }
+                }
+                elseif ($action -eq 'Detached') {
+                    Write-Host 'Esecuzione: docker compose up -d'
+                    & docker compose up -d
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Host 'Container avviati/ricreati in background.'
+                    }
+                    else {
+                        Write-Host 'Errore durante docker compose up -d.' -ForegroundColor Red
+                    }
+                }
+                else {
+                    Write-Host '[1/3] Scaricamento nuove immagini...'
+                    & docker compose pull
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Host 'Errore durante docker compose pull.' -ForegroundColor Red
+                    }
+                    else {
+                        Write-Host '[2/3] Ricreazione container...'
+                        & docker compose up -d
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host 'Errore durante docker compose up -d.' -ForegroundColor Red
+                        }
+                        else {
+                            Write-Host '[3/3] Pulizia immagini non utilizzate...'
+                            & docker image prune -f
+                            if ($LASTEXITCODE -eq 0) {
+                                Write-Host 'Aggiornamento completato con successo.'
+                            }
+                            else {
+                                Write-Host 'Errore durante la pulizia delle immagini.' -ForegroundColor Red
+                            }
                         }
                     }
                 }
             }
-        }
-        finally {
-            Pop-Location
-        }
+            finally {
+                Pop-Location
+            }
 
-        if ($action -eq 'Update') {
-            while ($null -ne $script:checkRunspacePool) {
-                Update-CheckJob | Out-Null
-                if ($null -ne $script:checkRunspacePool) {
-                    Start-Sleep -Milliseconds 150
+            if ($action -eq 'Update') {
+                while ($null -ne $script:checkRunspacePool) {
+                    Update-CheckJob | Out-Null
+                    if ($null -ne $script:checkRunspacePool) {
+                        Start-Sleep -Milliseconds 150
+                    }
                 }
-            }
 
-            $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
-            Write-Host "Verifica aggiornamenti per $($selectedFolder.Name)..."
-            $status = Get-UpdateStatus -ComposeFile $composeFile
-            $script:updateStatuses[$composeFile] = $status
+                $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
+                Write-Host "Verifica aggiornamenti per $($selectedFolder.Name)..."
+                $status = Get-UpdateStatus -ComposeFile $composeFile
+                $script:updateStatuses[$composeFile] = $status
 
-            if ($status -eq 'Nessun aggiornamento') {
-                Write-Host $status -ForegroundColor Green
-            }
-            elseif ($status -eq 'Aggiornamento disponibile') {
-                Write-Host $status -ForegroundColor Yellow
-            }
-            else {
-                Write-Host $status -ForegroundColor DarkGray
+                if ($status -eq 'Nessun aggiornamento') {
+                    Write-Host $status -ForegroundColor Green
+                }
+                elseif ($status -eq 'Aggiornamento disponibile') {
+                    Write-Host $status -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host $status -ForegroundColor DarkGray
+                }
             }
         }
 
