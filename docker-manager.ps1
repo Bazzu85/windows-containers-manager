@@ -307,15 +307,13 @@ function Show-MainMenu {
         }
     }
 
-    $verifyOption = $script:folders.Count + 1
-    $exitOption = $script:folders.Count + 2
     if ($null -ne $script:checkRunspacePool) {
-        Write-Host "[$verifyOption] Verifica aggiornamenti (in corso)"
+        Write-Host '[V] Verifica aggiornamenti (in corso)'
     }
     else {
-        Write-Host "[$verifyOption] Verifica aggiornamenti"
+        Write-Host '[V] Verifica aggiornamenti'
     }
-    Write-Host "[$exitOption] Esci"
+    Write-Host '[X] Esci'
 }
 
 function Read-MenuSelection {
@@ -347,7 +345,7 @@ function Read-MenuSelection {
                     Write-Host "`b `b" -NoNewline
                 }
             }
-            elseif ($key.KeyChar -match '^[0-9]$') {
+            elseif ($key.KeyChar -match '^[0-9vVxX]$') {
                 $inputBuffer += $key.KeyChar
                 Write-Host $key.KeyChar -NoNewline
             }
@@ -387,19 +385,12 @@ try {
             break
         }
 
-        $selectedNumber = 0
-        if (-not [int]::TryParse($selection, [ref]$selectedNumber)) {
-            Write-Host 'Scelta non valida.' -ForegroundColor Red
-            Read-Host 'Premi Invio per continuare' | Out-Null
-            continue
-        }
-
-        $verifyOption = $script:folders.Count + 1
-        $exitOption = $script:folders.Count + 2
-        if ($selectedNumber -eq $exitOption) {
+        $selection = $selection.Trim().ToUpperInvariant()
+        if ($selection -eq 'X') {
             break
         }
-        if ($selectedNumber -eq $verifyOption) {
+
+        if ($selection -eq 'V') {
             if ($null -ne $script:checkRunspacePool) {
                 Write-Host 'La verifica è già in corso.'
                 Start-Sleep -Seconds 1
@@ -420,6 +411,13 @@ try {
                 Write-Host "Impossibile avviare la verifica: $($_.Exception.Message)" -ForegroundColor Red
                 Read-Host 'Premi Invio per continuare' | Out-Null
             }
+            continue
+        }
+
+        $selectedNumber = 0
+        if (-not [int]::TryParse($selection, [ref]$selectedNumber)) {
+            Write-Host 'Scelta non valida.' -ForegroundColor Red
+            Read-Host 'Premi Invio per continuare' | Out-Null
             continue
         }
 
@@ -566,6 +564,30 @@ try {
         }
         finally {
             Pop-Location
+        }
+
+        if ($action -eq 'Update') {
+            while ($null -ne $script:checkRunspacePool) {
+                Update-CheckJob | Out-Null
+                if ($null -ne $script:checkRunspacePool) {
+                    Start-Sleep -Milliseconds 150
+                }
+            }
+
+            $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
+            Write-Host "Verifica aggiornamenti per $($selectedFolder.Name)..."
+            $status = Get-UpdateStatus -ComposeFile $composeFile
+            $script:updateStatuses[$composeFile] = $status
+
+            if ($status -eq 'Nessun aggiornamento') {
+                Write-Host $status -ForegroundColor Green
+            }
+            elseif ($status -eq 'Aggiornamento disponibile') {
+                Write-Host $status -ForegroundColor Yellow
+            }
+            else {
+                Write-Host $status -ForegroundColor DarkGray
+            }
         }
 
         Write-Host ''
