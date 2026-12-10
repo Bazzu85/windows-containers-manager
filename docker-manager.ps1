@@ -131,6 +131,16 @@ function New-FolderBackup {
     $backupError = $null
     $restoreFailed = $false
     try {
+        $folderSize = (
+            Get-ChildItem -LiteralPath $Folder.FullName -File -Recurse -Force -ErrorAction Stop |
+                Measure-Object -Property Length -Sum
+        ).Sum
+        $compressionLevel = [System.IO.Compression.CompressionLevel]::Optimal
+        if ($folderSize -gt 500MB) {
+            $compressionLevel = [System.IO.Compression.CompressionLevel]::NoCompression
+            Write-Host 'Cartella superiore a 500 MB: creo lo ZIP senza compressione per ridurre i tempi.'
+        }
+
         $runningContainers = @(& docker compose ps --quiet)
         if ($LASTEXITCODE -ne 0) {
             throw 'Impossibile rilevare i container attivi con docker compose ps.'
@@ -149,7 +159,7 @@ function New-FolderBackup {
         [System.IO.Compression.ZipFile]::CreateFromDirectory(
             $Folder.FullName,
             $backupPath,
-            [System.IO.Compression.CompressionLevel]::Optimal,
+            $compressionLevel,
             $true
         )
     }
