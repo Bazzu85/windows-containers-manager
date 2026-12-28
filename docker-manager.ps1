@@ -1,19 +1,335 @@
-function Get-UpdateStatus {
-    param([string]$ComposeFile)
+function Get-VersionFromLabels {
+    param([object]$Labels)
 
-    $null = & docker info --format '{{.ServerVersion}}' 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        return 'Non verificabile'
+    if ($null -eq $Labels) {
+        return $null
     }
+
+    $versionProperty = $Labels.PSObject.Properties['org.opencontainers.image.version']
+    if ($null -ne $versionProperty -and $versionProperty.Value) {
+        return ([string]$versionProperty.Value).Trim()
+    }
+    if ($Labels.build_version) {
+        if ($Labels.build_version -match 'version:-\s*(v[0-9][\w.+-]*)') {
+            return $matches[1]
+        }
+        return ([string]$Labels.build_version).Trim()
+    }
+    return $null
+}
+
+function Invoke-RegistryJson {
+    param(
+        [string]$Uri,
+        [hashtable]$Headers
+    )
+
+    try {
+        return Invoke-RestMethod -Uri $Uri -Headers $Headers -TimeoutSec 20 -ErrorAction Stop
+    }
+    catch {
+        $response = $_.Exception.Response
+        if ($null -eq $response -or [int]$response.StatusCode -ne 401) {
+            throw
+        }
+
+        $challengeValues = $response.Headers.GetValues('WWW-Authenticate')
+        if ($challengeValues.Count -eq 0 -or $challengeValues[0] -notmatch '^Bearer\s+') {
+            throw
+        }
+
+        $challenge = $challengeValues[0]
+        $parameters = @{}
+        foreach ($match in [regex]::Matches($challenge, '(\w+)="([^"]*)"')) {
+            $parameters[$match.Groups[1].Value] = $match.Groups[2].Value
+        }
+        if (-not $parameters.realm) {
+            throw "La registry non ha fornito un endpoint Bearer per l'autenticazione."
+        }
+
+        $query = @()
+        if ($parameters.service) {
+            $query += "service=$([uri]::EscapeDataString($parameters.service))"
+        }
+        if ($parameters.scope) {
+            $query += "scope=$([uri]::EscapeDataString($parameters.scope))"
+        }
+        $separator = if ($parameters.realm.Contains('?')) { '&' } else { '?' }
+        $tokenUri = $parameters.realm
+        if ($query.Count -gt 0) {
+            $tokenUri += $separator + ($query -join '&')
+        }
+        $tokenResponse = Invoke-RestMethod -Uri $tokenUri -TimeoutSec 20 -ErrorAction Stop
+        $accessToken = if ($tokenResponse.token) { $tokenResponse.token } else { $tokenResponse.access_token }
+        if (-not $accessToken) {
+            throw 'La registry non ha restituito un token Bearer valido.'
+        }
+
+        $Headers.Authorization = "Bearer $accessToken"
+        return Invoke-RestMethod -Uri $Uri -Headers $Headers -TimeoutSec 20 -ErrorAction Stop
+    }
+}
+
+function Get-RegistryImageConfig {
+    param([string]$ImageReference)
+
+    $referenceWithoutDigest = ($ImageReference -split '@', 2)[0]
+    $firstSlash = $referenceWithoutDigest.IndexOf('/')
+    $firstComponent = if ($firstSlash -ge 0) { $referenceWithoutDigest.Substring(0, $firstSlash) } else { $referenceWithoutDigest }
+    if ($firstComponent -match '[.:]' -or $firstComponent -eq 'localhost') {
+        $registry = $firstComponent
+        $repository = $referenceWithoutDigest.Substring($firstSlash + 1)
+    }
+    else {
+        $registry = 'registry-1.docker.io'
+        $repository = $referenceWithoutDigest
+        if ($repository.IndexOf('/') -lt 0) {
+            $repository = "library/$repository"
+        }
+    }
+
+    $lastSlash = $repository.LastIndexOf('/')
+    $lastColon = $repository.LastIndexOf(':')
+    if ($lastColon -gt $lastSlash) {
+        $manifestReference = $repository.Substring($lastColon + 1)
+        $repository = $repository.Substring(0, $lastColon)
+    }
+    else {
+        $manifestReference = 'latest'
+    }
+    if ($ImageReference -match '@(?<digest>sha256:[0-9a-f]+)$') {
+        $manifestReference = $matches.digest
+    }
+
+    $accept = 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+    $headers = @{ Accept = $accept }
+    $manifestUri = "https://$registry/v2/$repository/manifests/$manifestReference"
+    $manifest = Invoke-RegistryJson -Uri $manifestUri -Headers $headers
+
+    if ($manifest.manifests) {
+        $architecture = & docker info --format '{{.Architecture}}' 2>$null
+        $architecture = switch ($architecture) {
+            'x86_64' { 'amd64' }
+            'aarch64' { 'arm64' }
+            default { $architecture }
+        }
+        $platformManifest = $manifest.manifests |
+            Where-Object { $_.platform.os -eq 'linux' -and $_.platform.architecture -eq $architecture } |
+            Select-Object -First 1
+        if ($null -eq $platformManifest) {
+            $platformManifest = $manifest.manifests |
+                Where-Object { $_.platform.os -eq 'linux' } |
+                Select-Object -First 1
+        }
+        if ($null -eq $platformManifest) {
+            throw "Nessun manifesto Linux disponibile per l’immagine $ImageReference."
+        }
+        $manifest = Invoke-RegistryJson `
+            -Uri "https://$registry/v2/$repository/manifests/$($platformManifest.digest)" `
+            -Headers $headers
+    }
+
+    if (-not $manifest.config.digest) {
+        throw "La registry non ha restituito la configurazione dell’immagine $ImageReference."
+    }
+    $config = Invoke-RegistryJson `
+        -Uri "https://$registry/v2/$repository/blobs/$($manifest.config.digest)" `
+        -Headers $headers
+    return [PSCustomObject]@{
+        ConfigDigest = $manifest.config.digest
+        Labels       = $config.config.Labels
+    }
+}
+
+function Get-SourceImageVersion {
+    param(
+        [string]$Source,
+        [string]$ImageReference,
+        [string]$ConfigDigest
+    )
+
+    if ($Source -notmatch '^https?://github\.com/(?<owner>[^/]+)/(?<repo>[^/#]+)') {
+        return 'N/A'
+    }
+    $owner = $matches.owner
+    $repository = $matches.repo -replace '\.git$', ''
+    $packageUri = "https://raw.githubusercontent.com/$owner/$repository/main/package.json"
+    try {
+        $packageResponse = Invoke-WebRequest -Uri $packageUri -TimeoutSec 20 -UseBasicParsing -ErrorAction Stop
+        $package = $packageResponse.Content | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        $response = $_.Exception.Response
+        if ($response -and [int]$response.StatusCode -eq 404) {
+            return 'N/A'
+        }
+        Write-Warning "Impossibile leggere package.json da $packageUri`: $($_.Exception.Message)"
+        return 'N/A'
+    }
+    if (-not $package.version) {
+        return 'N/A'
+    }
+
+    $referenceWithoutDigest = ($ImageReference -split '@', 2)[0]
+    $lastSlash = $referenceWithoutDigest.LastIndexOf('/')
+    $lastColon = $referenceWithoutDigest.LastIndexOf(':')
+    if ($lastColon -gt $lastSlash) {
+        $versionedImage = $referenceWithoutDigest.Substring(0, $lastColon) + ':' + $package.version
+    }
+    else {
+        $versionedImage = $referenceWithoutDigest + ':' + $package.version
+    }
+
+    try {
+        $tagConfig = Get-RegistryImageConfig -ImageReference $versionedImage
+    }
+    catch {
+        $response = $_.Exception.Response
+        if ($response -or $_.Exception -is [System.Net.Http.HttpRequestException] -or $_.Exception -is [System.Net.WebException]) {
+            Write-Warning "Impossibile verificare il tag $versionedImage`: $($_.Exception.Message)"
+            return 'N/A'
+        }
+        throw
+    }
+    if ($tagConfig.ConfigDigest -eq $ConfigDigest) {
+        return ([string]$package.version).Trim()
+    }
+    return 'N/A'
+}
+
+function Get-ImageVersion {
+    param(
+        [string]$ImageId,
+        [string]$ImageReference
+    )
+
+    $labelsJson = & docker image inspect $ImageId --format '{{json .Config.Labels}}' 2>$null
+    $labels = $null
+    if ($LASTEXITCODE -eq 0 -and $labelsJson) {
+        $labels = $labelsJson | ConvertFrom-Json -ErrorAction Stop
+        $version = Get-VersionFromLabels -Labels $labels
+        if ($version) {
+            return $version
+        }
+    }
+
+    $lastComponent = ($ImageReference -split '/')[-1]
+    if ($lastComponent -match ':(?<tag>[^:]+)$' -and $matches.tag -ne 'latest') {
+        return $matches.tag
+    }
+
+    $localImageId = if ($ImageId -match '^sha256:') {
+        $ImageId
+    }
+    else {
+        & docker image inspect $ImageId --format '{{.Id}}' 2>$null
+    }
+    if ($null -ne $labels -and $labels.'org.opencontainers.image.source' -and $localImageId -match '^sha256:[0-9a-f]{64}$') {
+        return Get-SourceImageVersion `
+            -Source $labels.'org.opencontainers.image.source' `
+            -ImageReference $ImageReference `
+            -ConfigDigest $localImageId
+    }
+    return 'N/A'
+}
+
+function Get-RemoteImageVersion {
+    param([string]$ImageReference)
+
+    try {
+        $metadata = Get-RegistryImageConfig -ImageReference $ImageReference
+    }
+    catch {
+        $response = $_.Exception.Response
+        if ($response -or $_.Exception -is [System.Net.Http.HttpRequestException] -or $_.Exception -is [System.Net.WebException]) {
+            Write-Warning "Impossibile leggere la versione remota di $ImageReference`: $($_.Exception.Message)"
+            return 'N/A'
+        }
+        throw
+    }
+
+    $version = Get-VersionFromLabels -Labels $metadata.Labels
+    if ($version) {
+        return $version
+    }
+    if ($metadata.Labels.'org.opencontainers.image.source') {
+        return Get-SourceImageVersion `
+            -Source $metadata.Labels.'org.opencontainers.image.source' `
+            -ImageReference $ImageReference `
+            -ConfigDigest $metadata.ConfigDigest
+    }
+    return 'N/A'
+}
+
+function Get-CurrentImageVersion {
+    param([string]$ComposeFile)
 
     $images = @(& docker compose -f $ComposeFile config --images 2>$null)
     if ($LASTEXITCODE -ne 0 -or $images.Count -eq 0) {
-        return 'Non verificabile'
+        return 'N/A'
     }
 
     $containerIds = @(& docker compose -f $ComposeFile ps --all --quiet 2>$null)
     if ($LASTEXITCODE -ne 0) {
-        return 'Non verificabile'
+        $containerIds = @()
+    }
+
+    $containers = @()
+    foreach ($containerId in $containerIds) {
+        $details = & docker inspect $containerId --format '{{.Config.Image}}|{{.Image}}' 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            continue
+        }
+        $parts = $details -split '\|', 2
+        if ($parts.Count -eq 2) {
+            $containers += [PSCustomObject]@{
+                ImageReference = $parts[0]
+                ImageId        = $parts[1]
+            }
+        }
+    }
+
+    $versions = @()
+    foreach ($image in $images) {
+        $matchingContainers = @($containers | Where-Object { $_.ImageReference -eq $image })
+        if ($matchingContainers.Count -gt 0) {
+            foreach ($container in $matchingContainers) {
+                $versions += Get-ImageVersion -ImageId $container.ImageId -ImageReference $image
+            }
+        }
+        else {
+            $versions += Get-ImageVersion -ImageId $image -ImageReference $image
+        }
+    }
+    $versions = @($versions | Where-Object { $_ -and $_ -ne 'N/A' } | Select-Object -Unique)
+    if ($versions.Count -eq 0) {
+        return 'N/A'
+    }
+    return ($versions -join ', ')
+}
+
+function Get-UpdateStatus {
+    param([string]$ComposeFile)
+
+    $notVerifiable = [PSCustomObject]@{
+        Status         = 'Non verificabile'
+        CurrentVersion = Get-CurrentImageVersion -ComposeFile $ComposeFile
+        NewVersion     = 'N/A'
+    }
+
+    $null = & docker info --format '{{.ServerVersion}}' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        return $notVerifiable
+    }
+
+    $images = @(& docker compose -f $ComposeFile config --images 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $images.Count -eq 0) {
+        return $notVerifiable
+    }
+
+    $containerIds = @(& docker compose -f $ComposeFile ps --all --quiet 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        return $notVerifiable
     }
 
     $containers = @()
@@ -39,8 +355,20 @@ function Get-UpdateStatus {
 
     $updateAvailable = $false
     $containerNotRunning = $false
+    $currentVersions = @()
+    $newVersions = @()
 
     foreach ($image in $images) {
+        $matchingContainers = @($containers | Where-Object { $_.ImageReference -eq $image })
+        if ($matchingContainers.Count -gt 0) {
+            foreach ($container in $matchingContainers) {
+                $currentVersions += Get-ImageVersion -ImageId $container.ImageId -ImageReference $image
+            }
+        }
+        else {
+            $currentVersions += Get-ImageVersion -ImageId $image -ImageReference $image
+        }
+
         $remoteOutput = @(& docker buildx imagetools inspect $image 2>$null)
         if ($LASTEXITCODE -ne 0) {
             $verificationFailed = $true
@@ -59,6 +387,7 @@ function Get-UpdateStatus {
         $localImageId = & docker image inspect $image --format '{{.Id}}' 2>$null
         if ($LASTEXITCODE -ne 0) {
             $updateAvailable = $true
+            $newVersions += Get-RemoteImageVersion -ImageReference $image
             continue
         }
 
@@ -85,9 +414,9 @@ function Get-UpdateStatus {
             Where-Object { $_ -match "@$([regex]::Escape($remoteDigest))$" }
         if ($null -eq $matchingDigest) {
             $updateAvailable = $true
+            $newVersions += Get-RemoteImageVersion -ImageReference $image
         }
 
-        $matchingContainers = @($containers | Where-Object { $_.ImageReference -eq $image })
         if ($matchingContainers.Count -eq 0) {
             $containerNotRunning = $true
             continue
@@ -96,19 +425,24 @@ function Get-UpdateStatus {
         $staleContainers = $matchingContainers | Where-Object { $_.ImageId -ne $localImageId }
         if ($staleContainers) {
             $updateAvailable = $true
+            if ($null -ne $matchingDigest) {
+                $newVersions += Get-ImageVersion -ImageId $localImageId -ImageReference $image
+            }
         }
     }
 
-    if ($updateAvailable) {
-        return 'Aggiornamento disponibile'
+    $status = 'Nessun aggiornamento'
+    if ($updateAvailable) { $status = 'Aggiornamento disponibile' }
+    elseif ($verificationFailed) { $status = 'Non verificabile' }
+    elseif ($containerNotRunning) { $status = 'Container non avviato' }
+
+    $currentVersions = @($currentVersions | Where-Object { $_ -and $_ -ne 'N/A' } | Select-Object -Unique)
+    $newVersions = @($newVersions | Where-Object { $_ -and $_ -ne 'N/A' } | Select-Object -Unique)
+    return [PSCustomObject]@{
+        Status         = $status
+        CurrentVersion = if ($currentVersions.Count -gt 0) { $currentVersions -join ', ' } else { 'N/A' }
+        NewVersion     = if ($newVersions.Count -gt 0) { $newVersions -join ', ' } else { 'N/A' }
     }
-    if ($verificationFailed) {
-        return 'Non verificabile'
-    }
-    if ($containerNotRunning) {
-        return 'Container non avviato'
-    }
-    return 'Nessun aggiornamento'
 }
 
 function New-FolderBackup {
@@ -208,15 +542,22 @@ function Start-UpdateChecks {
 
     $pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, $maxConcurrency)
     $tasks = New-Object 'System.Collections.Generic.List[object]'
-    $functionDefinition = (Get-Command Get-UpdateStatus -CommandType Function).Definition
+    $functionDefinitions = @(
+        "function Get-VersionFromLabels {`n$((Get-Command Get-VersionFromLabels -CommandType Function).Definition)`n}"
+        "function Invoke-RegistryJson {`n$((Get-Command Invoke-RegistryJson -CommandType Function).Definition)`n}"
+        "function Get-RegistryImageConfig {`n$((Get-Command Get-RegistryImageConfig -CommandType Function).Definition)`n}"
+        "function Get-SourceImageVersion {`n$((Get-Command Get-SourceImageVersion -CommandType Function).Definition)`n}"
+        "function Get-ImageVersion {`n$((Get-Command Get-ImageVersion -CommandType Function).Definition)`n}"
+        "function Get-CurrentImageVersion {`n$((Get-Command Get-CurrentImageVersion -CommandType Function).Definition)`n}"
+        "function Get-RemoteImageVersion {`n$((Get-Command Get-RemoteImageVersion -CommandType Function).Definition)`n}"
+        "function Get-UpdateStatus {`n$((Get-Command Get-UpdateStatus -CommandType Function).Definition)`n}"
+    ) -join "`n"
     $runspaceScript = @'
 param([string]$ComposeFile)
-function Get-UpdateStatus {
-__FUNCTION_BODY__
-}
+__FUNCTION_DEFINITIONS__
 Get-UpdateStatus -ComposeFile $ComposeFile
 '@
-    $runspaceScript = $runspaceScript.Replace('__FUNCTION_BODY__', $functionDefinition)
+    $runspaceScript = $runspaceScript.Replace('__FUNCTION_DEFINITIONS__', $functionDefinitions)
 
     try {
         $pool.Open()
@@ -266,15 +607,28 @@ function Update-CheckJob {
 
         try {
             $results = @($task.PowerShell.EndInvoke($task.Handle))
+            foreach ($warning in $task.PowerShell.Streams.Warning) {
+                Write-Warning $warning.Message
+            }
             if ($results.Count -gt 0) {
-                $script:updateStatuses[$task.ComposeFile] = [string]$results[-1]
+                $script:updateStatuses[$task.ComposeFile] = $results[-1]
             }
             else {
-                $script:updateStatuses[$task.ComposeFile] = 'Non verificabile'
+                $currentVersion = $script:updateStatuses[$task.ComposeFile].CurrentVersion
+                $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                    Status         = 'Non verificabile'
+                    CurrentVersion = $currentVersion
+                    NewVersion     = 'N/A'
+                }
             }
         }
         catch {
-            $script:updateStatuses[$task.ComposeFile] = 'Non verificabile'
+            $currentVersion = $script:updateStatuses[$task.ComposeFile].CurrentVersion
+            $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                Status         = 'Non verificabile'
+                CurrentVersion = $currentVersion
+                NewVersion     = 'N/A'
+            }
         }
         finally {
             $task.PowerShell.Dispose()
@@ -302,16 +656,28 @@ function Show-MainMenu {
         $folder = $script:folders[$index]
         $composeFile = Join-Path $folder.FullName 'docker-compose.yml'
         $status = $script:updateStatuses[$composeFile]
-        $label = "[$($index + 1)] $($folder.Name)"
+        $statusText = if ($status -is [string]) { $status } else { $status.Status }
+        $versionDetails = ''
+        if ($status -isnot [string]) {
+            $currentVersion = if ($status.CurrentVersion -eq 'N/A') { 'N/D' } else { $status.CurrentVersion }
+            $versionDetails = " (attuale: $currentVersion)"
+            if ($status.NewVersion -ne 'N/A') {
+                $versionDetails += " (nuova: $($status.NewVersion))"
+            }
+            elseif ($statusText -eq 'Aggiornamento disponibile') {
+                $versionDetails += ' (nuova: N/D)'
+            }
+        }
+        $label = "[$($index + 1)] $($folder.Name)$versionDetails"
 
-        if ($status -eq 'Nessun aggiornamento') {
-            Write-Host "$label - $status" -ForegroundColor Green
+        if ($statusText -eq 'Nessun aggiornamento') {
+            Write-Host "$label - $statusText" -ForegroundColor Green
         }
-        elseif ($status -eq 'Aggiornamento disponibile') {
-            Write-Host "$label - $status" -ForegroundColor Yellow
+        elseif ($statusText -eq 'Aggiornamento disponibile') {
+            Write-Host "$label - $statusText" -ForegroundColor Yellow
         }
-        elseif ($status) {
-            Write-Host "$label - $status" -ForegroundColor DarkGray
+        elseif ($statusText) {
+            Write-Host "$label - $statusText" -ForegroundColor DarkGray
         }
         else {
             Write-Host $label
@@ -380,7 +746,11 @@ $script:composeFiles = @(
 )
 $script:updateStatuses = @{}
 foreach ($composeFile in $script:composeFiles) {
-    $script:updateStatuses[$composeFile] = 'Non verificato'
+    $script:updateStatuses[$composeFile] = [PSCustomObject]@{
+        Status         = 'Non verificato'
+        CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
+        NewVersion     = 'N/A'
+    }
 }
 $script:checkRunspacePool = $null
 $script:hasCompletedUpdateScan = $false
@@ -411,7 +781,12 @@ try {
             }
 
             foreach ($composeFile in $script:composeFiles) {
-                $script:updateStatuses[$composeFile] = 'Verifica in corso'
+                $currentVersion = $script:updateStatuses[$composeFile].CurrentVersion
+                $script:updateStatuses[$composeFile] = [PSCustomObject]@{
+                    Status         = 'Verifica in corso'
+                    CurrentVersion = $currentVersion
+                    NewVersion     = 'N/A'
+                }
             }
 
             $script:hasCompletedUpdateScan = $false
@@ -420,7 +795,12 @@ try {
             }
             catch {
                 foreach ($composeFile in $script:composeFiles) {
-                    $script:updateStatuses[$composeFile] = 'Non verificabile'
+                    $currentVersion = $script:updateStatuses[$composeFile].CurrentVersion
+                    $script:updateStatuses[$composeFile] = [PSCustomObject]@{
+                        Status         = 'Non verificabile'
+                        CurrentVersion = $currentVersion
+                        NewVersion     = 'N/A'
+                    }
                 }
                 Write-Host "Impossibile avviare la verifica: $($_.Exception.Message)" -ForegroundColor Red
                 Read-Host 'Premi Invio per continuare' | Out-Null
@@ -452,7 +832,9 @@ try {
             $selectedFolders = @(
                 $script:folders | Where-Object {
                     $composeFile = Join-Path $_.FullName 'docker-compose.yml'
-                    $script:updateStatuses[$composeFile] -eq 'Aggiornamento disponibile'
+                    $status = $script:updateStatuses[$composeFile]
+                    $statusText = if ($status -is [string]) { $status } else { $status.Status }
+                    $statusText -eq 'Aggiornamento disponibile'
                 }
             )
             if ($selectedFolders.Count -eq 0) {
@@ -544,14 +926,22 @@ try {
             $status = Get-UpdateStatus -ComposeFile $composeFile
             $script:updateStatuses[$composeFile] = $status
 
-            if ($status -eq 'Nessun aggiornamento') {
-                Write-Host $status -ForegroundColor Green
+            if ($status.Status -eq 'Nessun aggiornamento') {
+                Write-Host $status.Status -ForegroundColor Green
             }
-            elseif ($status -eq 'Aggiornamento disponibile') {
-                Write-Host $status -ForegroundColor Yellow
+            elseif ($status.Status -eq 'Aggiornamento disponibile') {
+                Write-Host $status.Status -ForegroundColor Yellow
             }
             else {
-                Write-Host $status -ForegroundColor DarkGray
+                Write-Host $status.Status -ForegroundColor DarkGray
+            }
+            $currentVersion = if ($status.CurrentVersion -eq 'N/A') { 'N/D' } else { $status.CurrentVersion }
+            Write-Host "Versione attuale: $currentVersion"
+            if ($status.NewVersion -ne 'N/A') {
+                Write-Host "Nuova versione: $($status.NewVersion)"
+            }
+            elseif ($status.Status -eq 'Aggiornamento disponibile') {
+                Write-Host 'Nuova versione: N/D'
             }
 
             Read-Host 'Premi Invio per tornare alla lista delle cartelle' | Out-Null
@@ -664,20 +1054,37 @@ try {
                 Pop-Location
             }
 
+            if ($action -in @('Up', 'Detached')) {
+                $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
+                $script:updateStatuses[$composeFile] = [PSCustomObject]@{
+                    Status         = 'Non verificato'
+                    CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
+                    NewVersion     = 'N/A'
+                }
+            }
+
             if ($action -eq 'Update') {
                 $composeFile = Join-Path $selectedFolder.FullName 'docker-compose.yml'
                 Write-Host "Verifica aggiornamenti per $($selectedFolder.Name)..."
                 $status = Get-UpdateStatus -ComposeFile $composeFile
                 $script:updateStatuses[$composeFile] = $status
 
-                if ($status -eq 'Nessun aggiornamento') {
-                    Write-Host $status -ForegroundColor Green
+                if ($status.Status -eq 'Nessun aggiornamento') {
+                    Write-Host $status.Status -ForegroundColor Green
                 }
-                elseif ($status -eq 'Aggiornamento disponibile') {
-                    Write-Host $status -ForegroundColor Yellow
+                elseif ($status.Status -eq 'Aggiornamento disponibile') {
+                    Write-Host $status.Status -ForegroundColor Yellow
                 }
                 else {
-                    Write-Host $status -ForegroundColor DarkGray
+                    Write-Host $status.Status -ForegroundColor DarkGray
+                }
+                $currentVersion = if ($status.CurrentVersion -eq 'N/A') { 'N/D' } else { $status.CurrentVersion }
+                Write-Host "Versione attuale: $currentVersion"
+                if ($status.NewVersion -ne 'N/A') {
+                    Write-Host "Nuova versione: $($status.NewVersion)"
+                }
+                elseif ($status.Status -eq 'Aggiornamento disponibile') {
+                    Write-Host 'Nuova versione: N/D'
                 }
             }
         }
