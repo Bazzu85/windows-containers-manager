@@ -459,12 +459,17 @@ function New-FolderBackup {
         $suffix++
     }
 
-    Push-Location $Folder.FullName
+    $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "docker-manager-backup_$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $temporaryDirectory -ErrorAction Stop | Out-Null
+    $locationPushed = $false
     $runningContainers = @()
     $stopAttempted = $false
     $backupError = $null
     $restoreFailed = $false
     try {
+        Push-Location $Folder.FullName
+        $locationPushed = $true
+
         $folderSize = (
             Get-ChildItem -LiteralPath $Folder.FullName -File -Recurse -Force -ErrorAction Stop |
                 Measure-Object -Property Length -Sum
@@ -475,9 +480,113 @@ function New-FolderBackup {
             Write-Host 'Cartella superiore a 500 MB: creo lo ZIP senza compressione per ridurre i tempi.'
         }
 
+        $containerIds = @(& docker compose ps --all --quiet | Where-Object { $_ })
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Impossibile rilevare i container dello stack con docker compose ps.'
+        }
         $runningContainers = @(& docker compose ps --quiet)
         if ($LASTEXITCODE -ne 0) {
             throw 'Impossibile rilevare i container attivi con docker compose ps.'
+        }
+
+        $composeContainerIds = @{}
+        $mounts = @()
+        foreach ($containerId in $containerIds) {
+            $containerJson = & docker inspect $containerId --format '{{json .}}' 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $containerJson) {
+                throw "Impossibile leggere i mount del container $containerId."
+            }
+            $container = $containerJson | ConvertFrom-Json -ErrorAction Stop
+            $composeContainerIds[$containerId] = $true
+            foreach ($mount in $container.Mounts) {
+                $mounts += [PSCustomObject]@{
+                    Container   = $container.Name.TrimStart('/')
+                    Type        = $mount.Type
+                    Source      = $mount.Source
+                    VolumeName  = $mount.Name
+                    Destination = $mount.Destination
+                    ReadWrite   = [bool]$mount.RW
+                    Included    = $false
+                    ArchivePath = $null
+                }
+            }
+        }
+
+        $volumes = @(
+            $mounts |
+                Where-Object { $_.Type -eq 'volume' -and $_.VolumeName } |
+                Group-Object -Property VolumeName |
+                ForEach-Object {
+                    [PSCustomObject]@{
+                        Name             = $_.Name
+                        Mounts           = @($_.Group)
+                        SharedContainers = @()
+                    }
+                }
+        )
+
+        foreach ($mount in $mounts) {
+            if ($mount.Type -ne 'bind' -or -not $mount.Source) {
+                continue
+            }
+            $sourcePath = $mount.Source
+            if ($sourcePath -match '^/run/desktop/mnt/host/(?<drive>[a-zA-Z])/(?<path>.*)$') {
+                $sourcePath = "$($matches.drive):\$($matches.path -replace '/', '\')"
+            }
+            elseif ($sourcePath -match '^/host_mnt/(?<drive>[a-zA-Z])/(?<path>.*)$') {
+                $sourcePath = "$($matches.drive):\$($matches.path -replace '/', '\')"
+            }
+            $sourcePath = [System.IO.Path]::GetFullPath($sourcePath).TrimEnd('\', '/')
+            $folderPath = [System.IO.Path]::GetFullPath($Folder.FullName).TrimEnd('\', '/')
+            if ($sourcePath.Equals($folderPath, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $sourcePath.StartsWith($folderPath + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $mount.Included = $true
+                $mount.ArchivePath = 'Cartella del progetto inclusa nello ZIP'
+            }
+            else {
+                Write-Warning "Bind mount esterno escluso dal backup: $($mount.Source) -> $($mount.Destination) ($($mount.Container))."
+                $mount.ArchivePath = 'Escluso: percorso esterno alla cartella del progetto'
+            }
+        }
+
+        foreach ($volume in $volumes) {
+            $candidateIds = @(& docker ps --all --no-trunc --filter "volume=$($volume.Name)" --quiet)
+            if ($LASTEXITCODE -ne 0) {
+                throw "Impossibile verificare gli altri container che usano il volume $($volume.Name)."
+            }
+            foreach ($candidateId in $candidateIds) {
+                if ($composeContainerIds.ContainsKey($candidateId)) {
+                    continue
+                }
+                $candidateJson = & docker inspect $candidateId --format '{{json .}}' 2>$null
+                if ($LASTEXITCODE -ne 0 -or -not $candidateJson) {
+                    throw "Impossibile verificare il container $candidateId che potrebbe usare il volume $($volume.Name)."
+                }
+                $candidate = $candidateJson | ConvertFrom-Json -ErrorAction Stop
+                $usesVolume = @(
+                    $candidate.Mounts |
+                        Where-Object { $_.Type -eq 'volume' -and $_.Name -eq $volume.Name }
+                ).Count -gt 0
+                if (-not $usesVolume) {
+                    continue
+                }
+                if ($candidate.State.Running) {
+                    throw "Il volume $($volume.Name) è usato anche dal container attivo $($candidate.Name.TrimStart('/')); arrestalo prima del backup."
+                }
+                $volume.SharedContainers += $candidate.Name.TrimStart('/')
+            }
+        }
+
+        $backupHelperImage = 'busybox:1.36'
+        if ($volumes.Count -gt 0) {
+            $null = & docker image inspect $backupHelperImage 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "Scaricamento dell'immagine helper $backupHelperImage per esportare i volumi..."
+                & docker pull $backupHelperImage
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Impossibile scaricare l'immagine helper $backupHelperImage."
+                }
+            }
         }
 
         Write-Host 'Arresto dei container per creare un backup coerente...'
@@ -496,6 +605,127 @@ function New-FolderBackup {
             $compressionLevel,
             $true
         )
+
+        Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        $archive = [System.IO.Compression.ZipFile]::Open($backupPath, [System.IO.Compression.ZipArchiveMode]::Update)
+        try {
+            $archiveRoot = 'docker-manager-data'
+            $rootSuffix = 1
+            while (@($archive.Entries | Where-Object {
+                $_.FullName.Equals($archiveRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $_.FullName.StartsWith("$archiveRoot/", [System.StringComparison]::OrdinalIgnoreCase)
+            }).Count -gt 0) {
+                $archiveRoot = "docker-manager-data_$rootSuffix"
+                $rootSuffix++
+            }
+
+            for ($volumeIndex = 0; $volumeIndex -lt $volumes.Count; $volumeIndex++) {
+                $volume = $volumes[$volumeIndex]
+                $safeVolumeName = $volume.Name -replace '[^a-zA-Z0-9._-]', '_'
+                $archivePath = "$archiveRoot/volumes/$('{0:D2}' -f ($volumeIndex + 1))_$safeVolumeName.tar.gz"
+                $temporaryArchive = Join-Path $temporaryDirectory ("volume_{0:D2}.tar.gz" -f ($volumeIndex + 1))
+                $helperContainer = "docker-manager-backup_$([guid]::NewGuid().ToString('N'))"
+
+                try {
+                    $helperOutput = & docker run `
+                        --name $helperContainer `
+                        --network none `
+                        --mount "type=volume,source=$($volume.Name),target=/source,readonly" `
+                        --entrypoint tar `
+                        $backupHelperImage `
+                        -czf /tmp/volume.tar.gz -C /source .
+                    $helperExitCode = $LASTEXITCODE
+                    $helperOutput | Write-Host
+                    if ($helperExitCode -ne 0) {
+                        throw "Esportazione del volume $($volume.Name) non riuscita."
+                    }
+
+                    $copyOutput = & docker cp "${helperContainer}:/tmp/volume.tar.gz" $temporaryArchive
+                    $copyExitCode = $LASTEXITCODE
+                    $copyOutput | Write-Host
+                    if ($copyExitCode -ne 0 -or -not (Test-Path -LiteralPath $temporaryArchive)) {
+                        throw "Copia dell'archivio del volume $($volume.Name) non riuscita."
+                    }
+
+                    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                        $archive,
+                        $temporaryArchive,
+                        $archivePath,
+                        [System.IO.Compression.CompressionLevel]::NoCompression
+                    ) | Out-Null
+                    foreach ($mount in $volume.Mounts) {
+                        $mount.Included = $true
+                        $mount.ArchivePath = $archivePath
+                    }
+                }
+                finally {
+                    $removeOutput = & docker rm -f $helperContainer 2>&1
+                    $removeExitCode = $LASTEXITCODE
+                    if ($removeExitCode -ne 0) {
+                        Write-Warning "Impossibile rimuovere il container helper $helperContainer`: $($removeOutput -join ' ')"
+                    }
+                }
+            }
+
+            foreach ($mount in $mounts | Where-Object { $_.Type -notin @('volume', 'bind') }) {
+                $mount.ArchivePath = "Escluso: tipo di mount $($mount.Type)"
+                Write-Warning "Mount escluso dal backup: $($mount.Container) $($mount.Destination) ($($mount.Type))."
+            }
+
+            $manifest = [PSCustomObject]@{
+                CreatedAt    = (Get-Date).ToString('o')
+                ComposeFolder = $Folder.Name
+                Volumes = @(
+                    foreach ($volume in $volumes) {
+                        [PSCustomObject]@{
+                            Name        = $volume.Name
+                            ArchivePath = "$archiveRoot/volumes/$('{0:D2}' -f (([array]::IndexOf($volumes, $volume)) + 1))_$($volume.Name -replace '[^a-zA-Z0-9._-]', '_').tar.gz"
+                            SharedWithStoppedContainers = @($volume.SharedContainers)
+                            Mounts = @(
+                                $volume.Mounts | ForEach-Object {
+                                    [PSCustomObject]@{
+                                        Container   = $_.Container
+                                        Destination = $_.Destination
+                                    }
+                                }
+                            )
+                        }
+                    }
+                )
+                OtherMounts = @(
+                    $mounts |
+                        Where-Object { $_.Type -ne 'volume' } |
+                        ForEach-Object {
+                            [PSCustomObject]@{
+                                Container   = $_.Container
+                                Type        = $_.Type
+                                Source      = $_.Source
+                                Destination = $_.Destination
+                                Included    = $_.Included
+                                Note        = $_.ArchivePath
+                            }
+                        }
+                )
+            }
+            $manifestEntry = $archive.CreateEntry("$archiveRoot/manifest.json")
+            $manifestStream = $manifestEntry.Open()
+            try {
+                $manifestWriter = [System.IO.StreamWriter]::new($manifestStream, [System.Text.Encoding]::UTF8)
+                try {
+                    $manifestWriter.Write(($manifest | ConvertTo-Json -Depth 8))
+                }
+                finally {
+                    $manifestWriter.Dispose()
+                }
+            }
+            finally {
+                $manifestStream.Dispose()
+            }
+        }
+        finally {
+            $archive.Dispose()
+        }
     }
     catch {
         $backupError = $_.Exception.Message
@@ -521,7 +751,12 @@ function New-FolderBackup {
                 }
             }
         }
-        Pop-Location
+        if ($locationPushed) {
+            Pop-Location
+        }
+        if (Test-Path -LiteralPath $temporaryDirectory) {
+            Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force
+        }
     }
 
     if ($restoreFailed) {
@@ -535,6 +770,8 @@ function New-FolderBackup {
 }
 
 function Start-UpdateChecks {
+    param([switch]$CurrentOnly)
+
     $maxConcurrency = [Math]::Min(3, $script:composeFiles.Count)
     if ($maxConcurrency -lt 1) {
         return
@@ -555,9 +792,16 @@ function Start-UpdateChecks {
     $runspaceScript = @'
 param([string]$ComposeFile)
 __FUNCTION_DEFINITIONS__
-Get-UpdateStatus -ComposeFile $ComposeFile
+__CHECK_COMMAND__
 '@
     $runspaceScript = $runspaceScript.Replace('__FUNCTION_DEFINITIONS__', $functionDefinitions)
+    $checkCommand = if ($CurrentOnly) {
+        'Get-CurrentImageVersion -ComposeFile $ComposeFile'
+    }
+    else {
+        'Get-UpdateStatus -ComposeFile $ComposeFile'
+    }
+    $runspaceScript = $runspaceScript.Replace('__CHECK_COMMAND__', $checkCommand)
 
     try {
         $pool.Open()
@@ -569,6 +813,7 @@ Get-UpdateStatus -ComposeFile $ComposeFile
                 ComposeFile = $composeFile
                 PowerShell  = $powerShell
                 Handle      = $null
+                CurrentOnly = $CurrentOnly.IsPresent
             }
             $tasks.Add($task)
             $task.Handle = $powerShell.BeginInvoke()
@@ -576,6 +821,7 @@ Get-UpdateStatus -ComposeFile $ComposeFile
 
         $script:checkRunspacePool = $pool
         $script:checkTasks = $tasks
+        $script:checkIsCurrentOnly = $CurrentOnly.IsPresent
     }
     catch {
         foreach ($task in $tasks) {
@@ -610,24 +856,56 @@ function Update-CheckJob {
             foreach ($warning in $task.PowerShell.Streams.Warning) {
                 Write-Warning $warning.Message
             }
+            foreach ($errorRecord in $task.PowerShell.Streams.Error) {
+                Write-Warning "Verifica non riuscita per $($task.ComposeFile): $($errorRecord.Exception.Message)"
+            }
             if ($results.Count -gt 0) {
-                $script:updateStatuses[$task.ComposeFile] = $results[-1]
+                if ($task.CurrentOnly) {
+                    $status = $script:updateStatuses[$task.ComposeFile]
+                    $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                        Status         = $status.Status
+                        CurrentVersion = if ($results[-1]) { [string]$results[-1] } else { 'N/A' }
+                        NewVersion     = $status.NewVersion
+                    }
+                }
+                else {
+                    $script:updateStatuses[$task.ComposeFile] = $results[-1]
+                }
             }
             else {
-                $currentVersion = $script:updateStatuses[$task.ComposeFile].CurrentVersion
-                $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
-                    Status         = 'Non verificabile'
-                    CurrentVersion = $currentVersion
-                    NewVersion     = 'N/A'
+                $status = $script:updateStatuses[$task.ComposeFile]
+                if ($task.CurrentOnly) {
+                    $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                        Status         = $status.Status
+                        CurrentVersion = 'N/A'
+                        NewVersion     = $status.NewVersion
+                    }
+                }
+                else {
+                    $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                        Status         = 'Non verificabile'
+                        CurrentVersion = $status.CurrentVersion
+                        NewVersion     = 'N/A'
+                    }
                 }
             }
         }
         catch {
-            $currentVersion = $script:updateStatuses[$task.ComposeFile].CurrentVersion
-            $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
-                Status         = 'Non verificabile'
-                CurrentVersion = $currentVersion
-                NewVersion     = 'N/A'
+            Write-Warning "Verifica non riuscita per $($task.ComposeFile): $($_.Exception.Message)"
+            $status = $script:updateStatuses[$task.ComposeFile]
+            if ($task.CurrentOnly) {
+                $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                    Status         = $status.Status
+                    CurrentVersion = 'N/A'
+                    NewVersion     = $status.NewVersion
+                }
+            }
+            else {
+                $script:updateStatuses[$task.ComposeFile] = [PSCustomObject]@{
+                    Status         = 'Non verificabile'
+                    CurrentVersion = $status.CurrentVersion
+                    NewVersion     = 'N/A'
+                }
             }
         }
         finally {
@@ -641,7 +919,10 @@ function Update-CheckJob {
         $script:checkRunspacePool.Close()
         $script:checkRunspacePool.Dispose()
         $script:checkRunspacePool = $null
-        $script:hasCompletedUpdateScan = $true
+        if (-not $script:checkIsCurrentOnly) {
+            $script:hasCompletedUpdateScan = $true
+        }
+        $script:checkIsCurrentOnly = $false
         $updated = $true
     }
 
@@ -748,13 +1029,30 @@ $script:updateStatuses = @{}
 foreach ($composeFile in $script:composeFiles) {
     $script:updateStatuses[$composeFile] = [PSCustomObject]@{
         Status         = 'Non verificato'
-        CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
+        CurrentVersion = 'Verifica in corso'
         NewVersion     = 'N/A'
     }
 }
 $script:checkRunspacePool = $null
+$script:checkIsCurrentOnly = $false
 $script:hasCompletedUpdateScan = $false
 $script:checkTasks = New-Object 'System.Collections.Generic.List[object]'
+
+if ($script:composeFiles.Count -gt 0) {
+    try {
+        Start-UpdateChecks -CurrentOnly
+    }
+    catch {
+        foreach ($composeFile in $script:composeFiles) {
+            $script:updateStatuses[$composeFile] = [PSCustomObject]@{
+                Status         = 'Non verificabile'
+                CurrentVersion = 'N/A'
+                NewVersion     = 'N/A'
+            }
+        }
+        Write-Warning "Impossibile avviare la verifica asincrona delle versioni: $($_.Exception.Message)"
+    }
+}
 
 try {
     while ($true) {
