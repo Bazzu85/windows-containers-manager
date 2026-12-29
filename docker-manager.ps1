@@ -518,9 +518,10 @@ function New-FolderBackup {
                 Group-Object -Property VolumeName |
                 ForEach-Object {
                     [PSCustomObject]@{
-                        Name             = $_.Name
-                        Mounts           = @($_.Group)
-                        SharedContainers = @()
+                        Name                        = $_.Name
+                        Mounts                      = @($_.Group)
+                        SharedContainers            = @()
+                        SharedReadOnlyContainers    = @()
                     }
                 }
         )
@@ -563,15 +564,21 @@ function New-FolderBackup {
                     throw "Impossibile verificare il container $candidateId che potrebbe usare il volume $($volume.Name)."
                 }
                 $candidate = $candidateJson | ConvertFrom-Json -ErrorAction Stop
-                $usesVolume = @(
+                $candidateVolumeMounts = @(
                     $candidate.Mounts |
                         Where-Object { $_.Type -eq 'volume' -and $_.Name -eq $volume.Name }
-                ).Count -gt 0
-                if (-not $usesVolume) {
+                )
+                if ($candidateVolumeMounts.Count -eq 0) {
                     continue
                 }
                 if ($candidate.State.Running) {
-                    throw "Il volume $($volume.Name) è usato anche dal container attivo $($candidate.Name.TrimStart('/')); arrestalo prima del backup."
+                    $readWriteMounts = @($candidateVolumeMounts | Where-Object { $_.RW -ne $false })
+                    if ($readWriteMounts.Count -gt 0) {
+                        throw "Il volume $($volume.Name) è usato in scrittura dal container attivo $($candidate.Name.TrimStart('/')); arrestalo prima del backup."
+                    }
+                    $volume.SharedReadOnlyContainers += $candidate.Name.TrimStart('/')
+                    Write-Host "Il container $($candidate.Name.TrimStart('/')) usa $($volume.Name) in sola lettura; resta attivo."
+                    continue
                 }
                 $volume.SharedContainers += $candidate.Name.TrimStart('/')
             }
@@ -682,6 +689,7 @@ function New-FolderBackup {
                             Name        = $volume.Name
                             ArchivePath = "$archiveRoot/volumes/$('{0:D2}' -f (([array]::IndexOf($volumes, $volume)) + 1))_$($volume.Name -replace '[^a-zA-Z0-9._-]', '_').tar.gz"
                             SharedWithStoppedContainers = @($volume.SharedContainers)
+                            SharedReadOnlyContainers = @($volume.SharedReadOnlyContainers)
                             Mounts = @(
                                 $volume.Mounts | ForEach-Object {
                                     [PSCustomObject]@{
