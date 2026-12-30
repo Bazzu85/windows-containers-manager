@@ -14,3 +14,11 @@
 /Jackett/
 /OmniRoute/
 bat originali.zip
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.spec
+/config/
+/logs/

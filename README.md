@@ -1,0 +1,67 @@
+# Docker Manager
+
+A Windows desktop application for managing Docker Compose projects. The application provides a modern bilingual interface and uses the existing PowerShell engine for Docker operations.
+
+## Features
+
+- Discover Compose projects in the configured containers directory.
+- Check current and remote image versions and identify available updates.
+- Run `docker compose up`, `docker compose up -d`, stop a running stack, or execute the update sequence (`pull`, `up -d`, and `docker image prune -f`).
+- Create full ZIP backups containing project files and exported named volumes. The backup process checks shared-volume usage and restores previously running containers.
+- Choose Italian or English, or follow the Windows system language. Unsupported system languages fall back to English.
+- Write rotating application logs with configurable `DEBUG`, `INFO`, `WARNING`, `ERROR`, and `CRITICAL` levels.
+
+## Requirements
+
+- Windows 10 or later.
+- Docker Desktop with the Docker CLI, Compose, and Buildx available on `PATH`.
+- Windows PowerShell 5.1 or later.
+
+The packaged executable includes the PowerShell engine script, but it does not bundle Docker Desktop or PowerShell.
+
+## Running from source
+
+Install [uv](https://docs.astral.sh/uv/) and run:
+
+```powershell
+uv sync --group dev
+uv run docker-manager
+```
+
+The existing text interface is also available for compatibility:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\docker-manager.ps1
+```
+
+## Configuration and data
+
+The application is designed for portable use from a writable directory. It creates these directories beside the application:
+
+- `config\settings.json` — container directory, optional language override, and log level.
+- `logs\docker-manager.log` — rotating application and operation log.
+- `Backups\` — ZIP backups created before updates.
+
+The initial container directory is the application directory. The scanner examines its immediate subdirectories for `docker-compose.yml`; the application's `config` and `logs` directories are explicitly excluded. Change the directory in the application settings to manage projects elsewhere.
+
+If no language override is saved, the application follows the Windows system language when it is Italian or English and otherwise uses English. Choosing a language in settings saves an override; selecting the system-language option clears it.
+
+## Build
+
+Run the build script from PowerShell:
+
+```powershell
+.\build.ps1
+```
+
+The executable is written to `dist\DockerManager.exe`. Build dependencies and the lock file are managed by uv.
+
+## Tests
+
+Run the focused test suite with:
+
+```powershell
+uv run pytest
+```
+
+The scan-mode integration test uses Windows PowerShell but does not call Docker.

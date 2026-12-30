@@ -1,3 +1,14 @@
+param(
+    [ValidateSet('Interactive', 'Scan', 'Current', 'Check', 'Backup', 'Up', 'Detached', 'Stop', 'Update')]
+    [string]$Mode = 'Interactive',
+    [string]$AppDirectory = $PSScriptRoot,
+    [string]$ContainersDirectory = $PSScriptRoot,
+    [string]$ProjectDirectory
+)
+
+$script:AppDirectory = [System.IO.Path]::GetFullPath($AppDirectory)
+$script:ContainersDirectory = [System.IO.Path]::GetFullPath($ContainersDirectory)
+
 function Get-VersionFromLabels {
     param([object]$Labels)
 
@@ -448,7 +459,7 @@ function Get-UpdateStatus {
 function New-FolderBackup {
     param([System.IO.DirectoryInfo]$Folder)
 
-    $backupDirectory = Join-Path $PSScriptRoot 'Backups'
+    $backupDirectory = Join-Path $script:AppDirectory 'Backups'
     New-Item -ItemType Directory -Path $backupDirectory -Force | Out-Null
 
     $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -1023,10 +1034,169 @@ function Read-MenuSelection {
     }
 }
 
+function Get-ComposeProjects {
+    if (-not (Test-Path -LiteralPath $script:ContainersDirectory -PathType Container)) {
+        throw "La cartella dei container non esiste: $script:ContainersDirectory"
+    }
+
+    $excludedPaths = @(
+        [System.IO.Path]::GetFullPath((Join-Path $script:AppDirectory 'config')).TrimEnd('\', '/')
+        [System.IO.Path]::GetFullPath((Join-Path $script:AppDirectory 'logs')).TrimEnd('\', '/')
+    )
+    return @(
+        Get-ChildItem -LiteralPath $script:ContainersDirectory -Directory -ErrorAction Stop |
+            Where-Object {
+                $candidatePath = [System.IO.Path]::GetFullPath($_.FullName).TrimEnd('\', '/')
+                $isExcluded = $excludedPaths | Where-Object {
+                    $_.Equals($candidatePath, [System.StringComparison]::OrdinalIgnoreCase)
+                }
+                -not $isExcluded -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName 'docker-compose.yml'))
+            } |
+            Sort-Object Name
+    )
+}
+
+function Get-EngineProject {
+    if (-not $ProjectDirectory) {
+        throw 'È necessario specificare la cartella del progetto.'
+    }
+
+    $projectPath = [System.IO.Path]::GetFullPath($ProjectDirectory).TrimEnd('\', '/')
+    $project = Get-ComposeProjects |
+        Where-Object {
+            [System.IO.Path]::GetFullPath($_.FullName).TrimEnd('\', '/').Equals(
+                $projectPath,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        } |
+        Select-Object -First 1
+    if ($null -eq $project) {
+        throw "Il progetto non appartiene alla cartella configurata o non contiene docker-compose.yml: $ProjectDirectory"
+    }
+    return $project
+}
+
+function Write-EngineResult {
+    param([hashtable]$Result)
+
+    $json = $Result | ConvertTo-Json -Depth 12 -Compress
+    Write-Output "DOCKER_MANAGER_RESULT=$json"
+}
+
+function Invoke-EngineMode {
+    if ($Mode -eq 'Scan') {
+        $projects = @(
+            Get-ComposeProjects | ForEach-Object {
+                [PSCustomObject]@{
+                    Name = $_.Name
+                    Directory = $_.FullName
+                    ComposeFile = Join-Path $_.FullName 'docker-compose.yml'
+                }
+            }
+        )
+        Write-EngineResult -Result @{ ok = $true; data = $projects }
+        return
+    }
+
+    $project = Get-EngineProject
+    $composeFile = Join-Path $project.FullName 'docker-compose.yml'
+    switch ($Mode) {
+        'Current' {
+            $data = [PSCustomObject]@{
+                Status = 'Non verificato'
+                CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
+                NewVersion = 'N/A'
+            }
+        }
+        'Check' {
+            $data = Get-UpdateStatus -ComposeFile $composeFile
+        }
+        'Backup' {
+            $data = [PSCustomObject]@{
+                BackupPath = New-FolderBackup -Folder $project
+            }
+        }
+        { $_ -in @('Up', 'Detached', 'Stop', 'Update') } {
+            Push-Location $project.FullName
+            try {
+                if ($Mode -eq 'Up') {
+                    Write-Host 'Esecuzione: docker compose up'
+                    & docker compose up
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker compose up non riuscito (codice $exitCode)."
+                    }
+                }
+                elseif ($Mode -eq 'Detached') {
+                    Write-Host 'Esecuzione: docker compose up -d'
+                    & docker compose up -d
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker compose up -d non riuscito (codice $exitCode)."
+                    }
+                }
+                elseif ($Mode -eq 'Stop') {
+                    Write-Host 'Esecuzione: docker compose stop'
+                    & docker compose stop
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker compose stop non riuscito (codice $exitCode)."
+                    }
+                }
+                else {
+                    Write-Host '[1/3] Scaricamento nuove immagini...'
+                    & docker compose pull
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker compose pull non riuscito (codice $exitCode)."
+                    }
+
+                    Write-Host '[2/3] Ricreazione container...'
+                    & docker compose up -d
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker compose up -d non riuscito (codice $exitCode)."
+                    }
+
+                    Write-Host '[3/3] Pulizia immagini non utilizzate...'
+                    & docker image prune -f
+                    $exitCode = $LASTEXITCODE
+                    if ($exitCode -ne 0) {
+                        throw "docker image prune -f non riuscito (codice $exitCode)."
+                    }
+                    $data = Get-UpdateStatus -ComposeFile $composeFile
+                }
+            }
+            finally {
+                Pop-Location
+            }
+
+            if ($Mode -in @('Up', 'Detached', 'Stop')) {
+                $data = [PSCustomObject]@{
+                    Status = 'Non verificato'
+                    CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
+                    NewVersion = 'N/A'
+                }
+            }
+        }
+    }
+    Write-EngineResult -Result @{ ok = $true; data = $data }
+}
+
+if ($Mode -ne 'Interactive') {
+    try {
+        Invoke-EngineMode
+        exit 0
+    }
+    catch {
+        Write-EngineResult -Result @{ ok = $false; error = $_.Exception.Message }
+        exit 1
+    }
+}
+
 $script:folders = @(
-    Get-ChildItem -LiteralPath $PSScriptRoot -Directory |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'docker-compose.yml') } |
-        Sort-Object Name
+    Get-ComposeProjects
 )
 $script:composeFiles = @(
     $script:folders | ForEach-Object {
