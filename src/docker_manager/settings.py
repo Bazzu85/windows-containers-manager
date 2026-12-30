@@ -16,6 +16,7 @@ class Settings:
     containers_directory: str
     language: str | None = None
     log_level: str = "INFO"
+    excluded_directories: tuple[str, ...] = ()
 
 
 class SettingsStore:
@@ -38,8 +39,16 @@ class SettingsStore:
         containers_directory = raw.get("containers_directory", str(self.app_directory))
         language = raw.get("language")
         log_level = raw.get("log_level", "INFO")
+        excluded_directories = raw.get("excluded_directories", [])
         if not isinstance(containers_directory, str) or not containers_directory.strip():
             raise ValueError("The containers_directory setting must be a non-empty path.")
+        if not isinstance(excluded_directories, list) or any(
+            not isinstance(directory, str) or not directory.strip()
+            for directory in excluded_directories
+        ):
+            raise ValueError(
+                "The excluded_directories setting must be a list of non-empty paths."
+            )
         if language is not None and (
             not isinstance(language, str) or language not in SUPPORTED_LANGUAGES
         ):
@@ -53,6 +62,10 @@ class SettingsStore:
             ),
             language=language,
             log_level=log_level,
+            excluded_directories=tuple(
+                str(Path(directory).expanduser().resolve())
+                for directory in excluded_directories
+            ),
         )
 
     def save(self, settings: Settings) -> None:
@@ -68,6 +81,11 @@ class SettingsStore:
             raise ValueError("The language setting must be 'it', 'en', or null.")
         if not isinstance(settings.log_level, str) or settings.log_level not in SUPPORTED_LOG_LEVELS:
             raise ValueError("The log_level setting is not supported.")
+        if any(
+            not isinstance(directory, str) or not directory.strip()
+            for directory in settings.excluded_directories
+        ):
+            raise ValueError("Excluded directories must be non-empty paths.")
 
         containers_directory = Path(settings.containers_directory).expanduser().resolve()
         if not containers_directory.is_dir():
@@ -78,6 +96,10 @@ class SettingsStore:
             "containers_directory": str(containers_directory),
             "language": settings.language,
             "log_level": settings.log_level,
+            "excluded_directories": [
+                str(Path(directory).expanduser().resolve())
+                for directory in settings.excluded_directories
+            ],
         }
         file_descriptor, temporary_name = tempfile.mkstemp(
             dir=self.settings_file.parent,

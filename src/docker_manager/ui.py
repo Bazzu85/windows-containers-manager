@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -100,6 +101,22 @@ class SettingsDialog(QDialog):
         layout.addWidget(directory_label)
         layout.addLayout(directory_row)
 
+        excluded_label = QLabel(translate(language, "excluded_directories"))
+        self.excluded_list = QListWidget()
+        self.excluded_list.setMaximumHeight(110)
+        self.excluded_list.addItems(settings.excluded_directories)
+        excluded_actions = QHBoxLayout()
+        add_excluded_button = QPushButton(translate(language, "add_excluded_directory"))
+        add_excluded_button.clicked.connect(self.add_excluded_directory)
+        remove_excluded_button = QPushButton(translate(language, "remove_excluded_directory"))
+        remove_excluded_button.clicked.connect(self.remove_excluded_directory)
+        excluded_actions.addWidget(add_excluded_button)
+        excluded_actions.addWidget(remove_excluded_button)
+        excluded_actions.addStretch(1)
+        layout.addWidget(excluded_label)
+        layout.addWidget(self.excluded_list)
+        layout.addLayout(excluded_actions)
+
         language_label = QLabel(translate(language, "language"))
         self.language_combo = QComboBox()
         self.language_combo.addItem(translate(language, "system_language"), None)
@@ -140,6 +157,27 @@ class SettingsDialog(QDialog):
         if selected:
             self.directory_input.setText(selected)
 
+    def add_excluded_directory(self) -> None:
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            translate(self.language, "add_excluded_directory"),
+            self.directory_input.text(),
+        )
+        if not selected:
+            return
+        resolved = str(Path(selected).resolve())
+        existing = {
+            str(Path(self.excluded_list.item(index).text()).resolve()).casefold()
+            for index in range(self.excluded_list.count())
+        }
+        if resolved.casefold() not in existing:
+            self.excluded_list.addItem(resolved)
+
+    def remove_excluded_directory(self) -> None:
+        row = self.excluded_list.currentRow()
+        if row >= 0:
+            self.excluded_list.takeItem(row)
+
     def get_settings(self) -> Settings:
         directory = self.directory_input.text().strip()
         if not directory:
@@ -148,6 +186,10 @@ class SettingsDialog(QDialog):
             containers_directory=str(Path(directory).resolve()),
             language=self.language_combo.currentData(),
             log_level=self.log_level_combo.currentData(),
+            excluded_directories=tuple(
+                self.excluded_list.item(index).text()
+                for index in range(self.excluded_list.count())
+            ),
         )
 
 
@@ -167,7 +209,8 @@ class ProjectCard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(7)
         heading = QHBoxLayout()
         self.name_label = QLabel(project.name)
         self.name_label.setObjectName("projectName")
@@ -253,6 +296,7 @@ class DockerManagerWindow(QMainWindow):
         self.job_queue: deque[EngineJob] = deque()
         self.active_jobs: dict[QProcess, dict[str, object]] = {}
         self.max_parallel_checks = 3
+        self.max_parallel_current = 1
         self.log_view: QPlainTextEdit
         self.project_layout: QVBoxLayout
         self.project_container: QWidget
@@ -262,8 +306,8 @@ class DockerManagerWindow(QMainWindow):
         self.check_all_button: QPushButton
 
         self.setWindowTitle(translate(self.language, "app_title"))
-        self.resize(1100, 820)
-        self.setMinimumSize(850, 650)
+        self.resize(1000, 720)
+        self.setMinimumSize(700, 520)
         self.setStyleSheet(self._stylesheet())
         self._build_ui()
         self._append_log(
@@ -275,9 +319,10 @@ class DockerManagerWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         root = QWidget()
+        root.setObjectName("centralWidget")
         root_layout = QVBoxLayout(root)
-        root_layout.setContentsMargins(28, 24, 28, 22)
-        root_layout.setSpacing(16)
+        root_layout.setContentsMargins(18, 16, 18, 14)
+        root_layout.setSpacing(10)
 
         header = QHBoxLayout()
         title_group = QVBoxLayout()
@@ -331,7 +376,7 @@ class DockerManagerWindow(QMainWindow):
         self.project_container = QWidget()
         self.project_layout = QVBoxLayout(self.project_container)
         self.project_layout.setContentsMargins(2, 2, 8, 2)
-        self.project_layout.setSpacing(12)
+        self.project_layout.setSpacing(8)
         self.empty_label = QLabel(translate(self.language, "empty"))
         self.empty_label.setObjectName("emptyState")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -350,30 +395,34 @@ class DockerManagerWindow(QMainWindow):
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(500)
-        self.log_view.setMaximumHeight(180)
+        self.log_view.setMaximumHeight(135)
         root_layout.addWidget(self.log_view)
         self.setCentralWidget(root)
 
     def _stylesheet(self) -> str:
         return """
-            QMainWindow, QWidget { background: #111827; color: #e5e7eb; font-family: "Segoe UI"; }
-            QLabel#appTitle { font-size: 28px; font-weight: 700; color: #f9fafb; }
+            QMainWindow { background: #111827; color: #e5e7eb; }
+            QWidget { color: #e5e7eb; font-family: "Segoe UI"; }
+            QWidget#centralWidget { background: #111827; }
+            QLabel { background: transparent; }
+            QLabel#appTitle { font-size: 25px; font-weight: 700; color: #f9fafb; }
             QLabel#subtitle, QLabel#projectPath { color: #9ca3af; font-size: 12px; }
             QLabel#sectionTitle { color: #f3f4f6; font-size: 15px; font-weight: 600; }
             QFrame#projectCard { background: #1f2937; border: 1px solid #374151; border-radius: 12px; }
-            QLabel#projectName { color: #f9fafb; font-size: 17px; font-weight: 600; }
-            QLabel#statusBadge { border-radius: 10px; padding: 5px 10px; font-size: 11px; font-weight: 600; }
+            QLabel#projectName { color: #f9fafb; font-size: 16px; font-weight: 600; }
+            QLabel#statusBadge { border-radius: 10px; padding: 3px 8px; font-size: 11px; font-weight: 600; }
             QLabel#statusBadge[state="success"] { color: #86efac; background: #14532d; }
             QLabel#statusBadge[state="warning"] { color: #fde68a; background: #713f12; }
             QLabel#statusBadge[state="muted"] { color: #d1d5db; background: #374151; }
             QLabel#emptyState { color: #9ca3af; padding: 48px; }
-            QPushButton { border: 0; border-radius: 8px; padding: 9px 14px; font-weight: 600; }
+            QPushButton { border: 0; border-radius: 8px; padding: 7px 11px; font-weight: 600; }
             QPushButton#primaryButton { color: #ffffff; background: #2563eb; }
             QPushButton#primaryButton:hover { background: #1d4ed8; }
             QPushButton#secondaryButton { color: #e5e7eb; background: #374151; }
             QPushButton#secondaryButton:hover { background: #4b5563; }
             QLineEdit, QComboBox { background: #1f2937; border: 1px solid #4b5563; border-radius: 6px; padding: 8px; }
-            QScrollArea { background: transparent; }
+            QListWidget { background: #1f2937; border: 1px solid #4b5563; border-radius: 6px; }
+            QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
             QPlainTextEdit#logView { background: #0b1220; border: 1px solid #374151; border-radius: 8px; color: #d1d5db; font-family: Consolas; font-size: 11px; padding: 6px; }
             QDialogButtonBox QPushButton { min-width: 90px; }
         """
@@ -794,6 +843,11 @@ class DockerManagerWindow(QMainWindow):
         if next_job.mode in READ_ONLY_MODES:
             if any(mode not in READ_ONLY_MODES for mode in active_modes):
                 return
+            if (
+                next_job.mode == "Current"
+                and active_modes.count("Current") >= self.max_parallel_current
+            ):
+                return
             if len(active_modes) >= self.max_parallel_checks:
                 return
         elif next_job.mode == "Stop" and self._can_stop_active_project(next_job):
@@ -827,6 +881,10 @@ class DockerManagerWindow(QMainWindow):
                 containers_directory=Path(self.settings.containers_directory),
                 app_directory=self.paths.app_directory,
                 project_directory=project_directory,
+                excluded_directories=tuple(
+                    Path(directory)
+                    for directory in self.settings.excluded_directories
+                ),
             )
             arguments = build_engine_command(powershell, self.paths.engine_script, request)
         except (FileNotFoundError, ValueError) as error:

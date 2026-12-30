@@ -3,11 +3,17 @@ param(
     [string]$Mode = 'Interactive',
     [string]$AppDirectory = $PSScriptRoot,
     [string]$ContainersDirectory = $PSScriptRoot,
+    [string[]]$ExcludedDirectories = @(),
     [string]$ProjectDirectory
 )
 
 $script:AppDirectory = [System.IO.Path]::GetFullPath($AppDirectory)
 $script:ContainersDirectory = [System.IO.Path]::GetFullPath($ContainersDirectory)
+$script:ExcludedDirectories = @(
+    $ExcludedDirectories |
+        Where-Object { $_ } |
+        ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\', '/') }
+)
 
 function Get-VersionFromLabels {
     param([object]$Labels)
@@ -279,6 +285,7 @@ function Get-CurrentImageVersion {
     if ($LASTEXITCODE -ne 0 -or $images.Count -eq 0) {
         return 'N/A'
     }
+    $images = @($images | Select-Object -Unique)
 
     $containerIds = @(& docker compose -f $ComposeFile ps --all --quiet 2>$null)
     if ($LASTEXITCODE -ne 0) {
@@ -337,6 +344,7 @@ function Get-UpdateStatus {
     if ($LASTEXITCODE -ne 0 -or $images.Count -eq 0) {
         return $notVerifiable
     }
+    $images = @($images | Select-Object -Unique)
 
     $containerIds = @(& docker compose -f $ComposeFile ps --all --quiet 2>$null)
     if ($LASTEXITCODE -ne 0) {
@@ -1042,6 +1050,7 @@ function Get-ComposeProjects {
     $excludedPaths = @(
         [System.IO.Path]::GetFullPath((Join-Path $script:AppDirectory 'config')).TrimEnd('\', '/')
         [System.IO.Path]::GetFullPath((Join-Path $script:AppDirectory 'logs')).TrimEnd('\', '/')
+        $script:ExcludedDirectories
     )
     return @(
         Get-ChildItem -LiteralPath $script:ContainersDirectory -Directory -ErrorAction Stop |

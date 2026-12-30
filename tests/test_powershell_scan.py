@@ -24,13 +24,21 @@ def test_scan_excludes_application_config_and_logs(tmp_path: Path) -> None:
     (tmp_path / "config").mkdir()
     (tmp_path / "logs").mkdir()
     (tmp_path / "valid").mkdir()
-    for directory in (tmp_path / "config", tmp_path / "logs", tmp_path / "valid"):
+    excluded = tmp_path / "ignored"
+    excluded.mkdir()
+    for directory in (
+        tmp_path / "config",
+        tmp_path / "logs",
+        tmp_path / "valid",
+        excluded,
+    ):
         (directory / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
 
     request = EngineRequest(
         mode="Scan",
         containers_directory=tmp_path,
         app_directory=tmp_path,
+        excluded_directories=(excluded,),
     )
     command = build_engine_command(
         powershell,

@@ -18,7 +18,14 @@ def test_build_engine_command_encodes_paths_safely(tmp_path: Path) -> None:
     script.write_text("", encoding="utf-8")
     project = tmp_path / "project's files"
     project.mkdir()
-    request = EngineRequest("Check", tmp_path, tmp_path, project)
+    excluded_directory = tmp_path / "excluded's folder"
+    request = EngineRequest(
+        "Check",
+        tmp_path,
+        tmp_path,
+        project,
+        excluded_directories=(excluded_directory,),
+    )
 
     command = build_engine_command("powershell.exe", script, request)
     encoded = command[command.index("-EncodedCommand") + 1]
@@ -27,6 +34,8 @@ def test_build_engine_command_encodes_paths_safely(tmp_path: Path) -> None:
     assert command[0] == "powershell.exe"
     assert "engine''s script.ps1" in decoded
     assert "project''s files" in decoded
+    assert "excluded''s folder" in decoded
+    assert "-ExcludedDirectories @(" in decoded
     assert "-Mode 'Check'" in decoded
     assert "$ProgressPreference = 'SilentlyContinue'" in decoded
 

@@ -38,11 +38,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\docker-manager.ps1
 
 The application is designed for portable use from a writable directory. It creates these directories beside the application:
 
-- `config\settings.json` — container directory, optional language override, and log level.
+- `config\settings.json` — container directory, excluded directories, optional language override, and log level.
 - `logs\docker-manager.log` — rotating application and operation log.
 - `Backups\` — ZIP backups created before updates.
 
-The initial container directory is the application directory. The scanner examines its immediate subdirectories for `docker-compose.yml`; the application's `config` and `logs` directories are explicitly excluded. Change the directory in the application settings to manage projects elsewhere.
+The initial container directory is the application directory. The scanner examines its immediate subdirectories for `docker-compose.yml`; the application's `config` and `logs` directories are explicitly excluded. Additional folders can be excluded in the application settings. Excluded paths are stored in `config\settings.json`.
 
 If no language override is saved, the application follows the Windows system language when it is Italian or English and otherwise uses English. Choosing a language in settings saves an override; selecting the system-language option clears it.
 

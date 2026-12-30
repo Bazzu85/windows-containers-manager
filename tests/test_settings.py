@@ -12,17 +12,27 @@ def test_missing_settings_default_to_app_directory(tmp_path: Path) -> None:
     assert settings.containers_directory == str(tmp_path.resolve())
     assert settings.language is None
     assert settings.log_level == "INFO"
+    assert settings.excluded_directories == ()
 
 
 def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
     settings_file = tmp_path / "config" / "settings.json"
     store = SettingsStore(settings_file, tmp_path)
-    expected = Settings(str(tmp_path), language="it", log_level="DEBUG")
+    excluded_directory = tmp_path / "ignored"
+    expected = Settings(
+        str(tmp_path),
+        language="it",
+        log_level="DEBUG",
+        excluded_directories=(str(excluded_directory),),
+    )
 
     store.save(expected)
 
     assert store.load() == expected
     assert json.loads(settings_file.read_text(encoding="utf-8"))["language"] == "it"
+    assert json.loads(settings_file.read_text(encoding="utf-8"))["excluded_directories"] == [
+        str(excluded_directory.resolve())
+    ]
 
 
 def test_invalid_containers_directory_is_rejected(tmp_path: Path) -> None:
@@ -30,3 +40,19 @@ def test_invalid_containers_directory_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="does not exist"):
         store.save(Settings(str(tmp_path / "missing")))
+
+
+def test_invalid_excluded_directory_setting_is_rejected(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "containers_directory": str(tmp_path),
+                "excluded_directories": ["   "],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="excluded_directories"):
+        SettingsStore(settings_file, tmp_path).load()

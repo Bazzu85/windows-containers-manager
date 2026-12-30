@@ -16,6 +16,7 @@ class EngineRequest:
     containers_directory: Path
     app_directory: Path
     project_directory: Path | None = None
+    excluded_directories: tuple[Path, ...] = ()
 
 
 def find_powershell() -> str:
@@ -58,6 +59,12 @@ def build_engine_command(
     invocation = "& " + _ps_quote(str(script_path.resolve()))
     for index in range(0, len(arguments), 2):
         invocation += f" {arguments[index]} {_ps_quote(arguments[index + 1])}"
+    if request.excluded_directories:
+        excluded_paths = ", ".join(
+            _ps_quote(str(path.expanduser().resolve()))
+            for path in request.excluded_directories
+        )
+        invocation += f" -ExcludedDirectories @({excluded_paths})"
     command = (
         "$ProgressPreference = 'SilentlyContinue'; "
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
