@@ -626,8 +626,20 @@ function Invoke-BackupRetention {
         )
     }
     else {
-        $orderedBackups = @($backups | Sort-Object LastWriteTime -Descending)
-        $expiredBackups = @($orderedBackups | Select-Object -Skip $BackupRetentionValue)
+        $expiredBackups = @(
+            $backups |
+                Group-Object {
+                    [regex]::Match(
+                        $_.Name,
+                        '^backup_(.+)_\d{8}_\d{6}(?:_\d+)?\.zip$'
+                    ).Groups[1].Value
+                } |
+                ForEach-Object {
+                    $_.Group |
+                        Sort-Object LastWriteTime -Descending |
+                        Select-Object -Skip $BackupRetentionValue
+                }
+        )
     }
 
     foreach ($backup in $expiredBackups) {

@@ -53,7 +53,7 @@ The initial container directory is the application directory. The scanner examin
 
 When an image version can be resolved from its metadata or source, the PowerShell engine caches it by Docker image ID in `config\version-cache.json`. Update checks still read the version from the image actually used by each container and return it to the GUI.
 
-Backups are stored beside the application in `Backups\` (for the packaged app, next to `DockerManager.exe`) as `backup_<project>_<timestamp>.zip`. After each successful backup, the configured policy either keeps only the latest number of backups across the folder or deletes backups older than the configured number of days. The GUI displays the full path after a manual backup.
+Backups are stored beside the application in `Backups\` (for the packaged app, next to `DockerManager.exe`) as `backup_<project>_<timestamp>.zip`. After each successful backup, the count policy keeps the configured number of latest backups separately for each project/container; backups from other projects do not affect that count. The days policy deletes backups older than the configured age. The GUI displays the full path after a manual backup.
 
 If no language override is saved, the application follows the Windows system language when it is Italian or English and otherwise uses English. Choosing a language in settings saves an override; selecting the system-language option clears it.
 

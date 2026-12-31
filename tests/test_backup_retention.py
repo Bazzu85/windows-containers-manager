@@ -112,6 +112,32 @@ def test_count_retention_keeps_only_the_latest_app_backups(tmp_path: Path) -> No
     }
 
 
+def test_count_retention_keeps_latest_backups_for_each_container(
+    tmp_path: Path,
+) -> None:
+    backup_directory = tmp_path / "Backups"
+    backup_directory.mkdir()
+    demo_backups = [
+        backup_directory / f"backup_demo_202612{day:02}_120000.zip"
+        for day in range(1, 4)
+    ]
+    other_backups = [
+        backup_directory / f"backup_other_202612{day:02}_120000.zip"
+        for day in range(1, 3)
+    ]
+    all_backups = demo_backups + other_backups
+    for day, backup in enumerate(all_backups):
+        _make_backup(backup, datetime(2026, 12, 1) + timedelta(days=day))
+
+    _run_retention(tmp_path, "Count", 2, demo_backups[-1])
+
+    assert {path.name for path in backup_directory.glob("*.zip")} == {
+        demo_backups[-2].name,
+        demo_backups[-1].name,
+        *[backup.name for backup in other_backups],
+    }
+
+
 def test_days_retention_removes_only_backups_older_than_cutoff(
     tmp_path: Path,
 ) -> None:
