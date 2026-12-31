@@ -22,7 +22,23 @@ from PySide6.QtWidgets import (
 
 from docker_manager.project_versions import ProjectVersionCache
 from docker_manager.settings import Settings
-from docker_manager.ui import DockerManagerWindow, EngineJob, Project
+from docker_manager.ui import DockerManagerWindow, EngineJob, Project, SettingsDialog
+
+
+def test_settings_dialog_returns_selected_backup_retention(tmp_path: Path) -> None:
+    application = QApplication.instance() or QApplication([])
+    dialog = SettingsDialog(Settings(str(tmp_path)), "en")
+    dialog.backup_retention_combo.setCurrentIndex(
+        dialog.backup_retention_combo.findData("count")
+    )
+    dialog.backup_retention_value.setValue(7)
+
+    settings = dialog.get_settings()
+
+    assert settings.backup_retention_mode == "count"
+    assert settings.backup_retention_value == 7
+    dialog.close()
+    application.quit()
 
 
 def test_update_check_refreshes_current_container_version(tmp_path: Path) -> None:

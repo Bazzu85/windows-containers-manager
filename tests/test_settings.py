@@ -14,6 +14,8 @@ def test_missing_settings_default_to_app_directory(tmp_path: Path) -> None:
     assert settings.log_level == "INFO"
     assert settings.excluded_directories == ()
     assert settings.disabled_update_checks == ()
+    assert settings.backup_retention_mode == "days"
+    assert settings.backup_retention_value == 30
 
 
 def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
@@ -26,6 +28,8 @@ def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
         log_level="DEBUG",
         excluded_directories=(str(excluded_directory),),
         disabled_update_checks=(str(tmp_path / "ignored-updates"),),
+        backup_retention_mode="count",
+        backup_retention_value=7,
     )
 
     store.save(expected)
@@ -38,6 +42,36 @@ def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
     assert json.loads(settings_file.read_text(encoding="utf-8"))[
         "disabled_update_checks"
     ] == [str((tmp_path / "ignored-updates").resolve())]
+    assert json.loads(settings_file.read_text(encoding="utf-8"))[
+        "backup_retention_mode"
+    ] == "count"
+    assert json.loads(settings_file.read_text(encoding="utf-8"))[
+        "backup_retention_value"
+    ] == 7
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("backup_retention_mode", "weeks"),
+        ("backup_retention_value", 0),
+        ("backup_retention_value", True),
+        ("backup_retention_value", 36501),
+    ],
+)
+def test_invalid_backup_retention_settings_are_rejected(
+    tmp_path: Path,
+    setting: str,
+    value: object,
+) -> None:
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps({"containers_directory": str(tmp_path), setting: value}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=setting):
+        SettingsStore(settings_file, tmp_path).load()
 
 
 def test_invalid_containers_directory_is_rejected(tmp_path: Path) -> None:

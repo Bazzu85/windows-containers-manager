@@ -4,7 +4,11 @@ param(
     [string]$AppDirectory = $PSScriptRoot,
     [string]$ContainersDirectory = $PSScriptRoot,
     [string[]]$ExcludedDirectories = @(),
-    [string]$ProjectDirectory
+    [string]$ProjectDirectory,
+    [ValidateSet('Count', 'Days')]
+    [string]$BackupRetentionMode = 'Days',
+    [ValidateRange(1, 36500)]
+    [int]$BackupRetentionValue = 30
 )
 
 $script:AppDirectory = [System.IO.Path]::GetFullPath($AppDirectory)
@@ -566,6 +570,33 @@ function Get-UpdateStatus {
     }
 }
 
+function Invoke-BackupRetention {
+    param([string]$NewBackupPath)
+
+    $backupDirectory = Join-Path $script:AppDirectory 'Backups'
+    $backups = @(
+        Get-ChildItem -LiteralPath $backupDirectory -Filter 'backup_*.zip' -File -ErrorAction Stop |
+            Where-Object { $_.Name -match '^backup_.+_\d{8}_\d{6}(?:_\d+)?\.zip$' }
+    )
+    if ($BackupRetentionMode -eq 'Days') {
+        $cutoff = (Get-Date).AddDays(-$BackupRetentionValue)
+        $expiredBackups = @(
+            $backups | Where-Object {
+                $_.FullName -ne $NewBackupPath -and $_.LastWriteTime -lt $cutoff
+            }
+        )
+    }
+    else {
+        $orderedBackups = @($backups | Sort-Object LastWriteTime -Descending)
+        $expiredBackups = @($orderedBackups | Select-Object -Skip $BackupRetentionValue)
+    }
+
+    foreach ($backup in $expiredBackups) {
+        Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction Stop
+        Write-Host "Backup rimosso in base alla retention: $($backup.Name)"
+    }
+}
+
 function New-FolderBackup {
     param([System.IO.DirectoryInfo]$Folder)
 
@@ -895,6 +926,7 @@ function New-FolderBackup {
         throw $backupError
     }
 
+    Invoke-BackupRetention -NewBackupPath $backupPath
     return $backupPath
 }
 

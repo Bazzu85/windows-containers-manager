@@ -17,6 +17,8 @@ class EngineRequest:
     app_directory: Path
     project_directory: Path | None = None
     excluded_directories: tuple[Path, ...] = ()
+    backup_retention_mode: str = "days"
+    backup_retention_value: int = 30
 
 
 def find_powershell() -> str:
@@ -44,6 +46,14 @@ def build_engine_command(
         "Update",
     }:
         raise ValueError(f"Unsupported engine mode: {request.mode}")
+    if request.backup_retention_mode not in {"count", "days"}:
+        raise ValueError("Unsupported backup retention mode.")
+    if (
+        not isinstance(request.backup_retention_value, int)
+        or isinstance(request.backup_retention_value, bool)
+        or not 1 <= request.backup_retention_value <= 36500
+    ):
+        raise ValueError("Backup retention value must be between 1 and 36500.")
 
     arguments = [
         "-Mode",
@@ -52,6 +62,10 @@ def build_engine_command(
         str(request.app_directory.resolve()),
         "-ContainersDirectory",
         str(request.containers_directory.resolve()),
+        "-BackupRetentionMode",
+        "Count" if request.backup_retention_mode == "count" else "Days",
+        "-BackupRetentionValue",
+        str(request.backup_retention_value),
     ]
     if request.project_directory is not None:
         arguments.extend(["-ProjectDirectory", str(request.project_directory.resolve())])

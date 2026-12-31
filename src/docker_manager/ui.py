@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -147,6 +148,25 @@ class SettingsDialog(QDialog):
         layout.addWidget(log_level_label)
         layout.addWidget(self.log_level_combo)
 
+        backup_retention_label = QLabel(translate(language, "backup_retention"))
+        backup_retention_row = QHBoxLayout()
+        self.backup_retention_combo = QComboBox()
+        self.backup_retention_combo.addItem(
+            translate(language, "backup_retention_count"), "count"
+        )
+        self.backup_retention_combo.addItem(
+            translate(language, "backup_retention_days"), "days"
+        )
+        index = self.backup_retention_combo.findData(settings.backup_retention_mode)
+        self.backup_retention_combo.setCurrentIndex(max(index, 0))
+        self.backup_retention_value = QSpinBox()
+        self.backup_retention_value.setRange(1, 36500)
+        self.backup_retention_value.setValue(settings.backup_retention_value)
+        backup_retention_row.addWidget(self.backup_retention_combo)
+        backup_retention_row.addWidget(self.backup_retention_value)
+        layout.addWidget(backup_retention_label)
+        layout.addLayout(backup_retention_row)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -203,6 +223,8 @@ class SettingsDialog(QDialog):
                 for index in range(self.excluded_list.count())
             ),
             disabled_update_checks=self.disabled_update_checks,
+            backup_retention_mode=self.backup_retention_combo.currentData(),
+            backup_retention_value=self.backup_retention_value.value(),
         )
 
 
@@ -1161,6 +1183,8 @@ class DockerManagerWindow(QMainWindow):
                     Path(directory)
                     for directory in self.settings.excluded_directories
                 ),
+                backup_retention_mode=self.settings.backup_retention_mode,
+                backup_retention_value=self.settings.backup_retention_value,
             )
             arguments = build_engine_command(powershell, self.paths.engine_script, request)
         except (FileNotFoundError, ValueError) as error:

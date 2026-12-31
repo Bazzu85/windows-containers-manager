@@ -25,6 +25,8 @@ def test_build_engine_command_encodes_paths_safely(tmp_path: Path) -> None:
         tmp_path,
         project,
         excluded_directories=(excluded_directory,),
+        backup_retention_mode="count",
+        backup_retention_value=7,
     )
 
     command = build_engine_command("powershell.exe", script, request)
@@ -36,8 +38,24 @@ def test_build_engine_command_encodes_paths_safely(tmp_path: Path) -> None:
     assert "project''s files" in decoded
     assert "excluded''s folder" in decoded
     assert "-ExcludedDirectories @(" in decoded
+    assert "-BackupRetentionMode 'Count'" in decoded
+    assert "-BackupRetentionValue '7'" in decoded
     assert "-Mode 'Check'" in decoded
     assert "$ProgressPreference = 'SilentlyContinue'" in decoded
+
+
+def test_build_engine_command_rejects_invalid_backup_retention() -> None:
+    with pytest.raises(ValueError, match="retention mode"):
+        build_engine_command(
+            "powershell.exe",
+            Path(__file__).resolve().parents[1] / "docker-manager.ps1",
+            EngineRequest(
+                "Scan",
+                Path("."),
+                Path("."),
+                backup_retention_mode="weeks",
+            ),
+        )
 
 
 def test_parse_engine_result_reads_marker_json() -> None:
