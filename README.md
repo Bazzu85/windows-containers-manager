@@ -65,6 +65,12 @@ Run the build script from PowerShell:
 ```
 
 The executable is written to `dist\DockerManager.exe`. Build dependencies and the lock file are managed by uv.
+The PowerShell script is also copied to `dist\docker-manager.ps1` so it can be launched from a terminal:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dist\docker-manager.ps1
+```
+
 The themed icon in `assets\docker-manager.ico` is embedded in the executable and used by the GUI windows; its editable vector source is `assets\docker-manager.svg`.
 
 ## Tests
