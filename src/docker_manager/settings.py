@@ -17,6 +17,7 @@ class Settings:
     language: str | None = None
     log_level: str = "INFO"
     excluded_directories: tuple[str, ...] = ()
+    disabled_update_checks: tuple[str, ...] = ()
 
 
 class SettingsStore:
@@ -40,6 +41,7 @@ class SettingsStore:
         language = raw.get("language")
         log_level = raw.get("log_level", "INFO")
         excluded_directories = raw.get("excluded_directories", [])
+        disabled_update_checks = raw.get("disabled_update_checks", [])
         if not isinstance(containers_directory, str) or not containers_directory.strip():
             raise ValueError("The containers_directory setting must be a non-empty path.")
         if not isinstance(excluded_directories, list) or any(
@@ -48,6 +50,13 @@ class SettingsStore:
         ):
             raise ValueError(
                 "The excluded_directories setting must be a list of non-empty paths."
+            )
+        if not isinstance(disabled_update_checks, list) or any(
+            not isinstance(directory, str) or not directory.strip()
+            for directory in disabled_update_checks
+        ):
+            raise ValueError(
+                "The disabled_update_checks setting must be a list of non-empty paths."
             )
         if language is not None and (
             not isinstance(language, str) or language not in SUPPORTED_LANGUAGES
@@ -65,6 +74,10 @@ class SettingsStore:
             excluded_directories=tuple(
                 str(Path(directory).expanduser().resolve())
                 for directory in excluded_directories
+            ),
+            disabled_update_checks=tuple(
+                str(Path(directory).expanduser().resolve())
+                for directory in disabled_update_checks
             ),
         )
 
@@ -86,6 +99,11 @@ class SettingsStore:
             for directory in settings.excluded_directories
         ):
             raise ValueError("Excluded directories must be non-empty paths.")
+        if any(
+            not isinstance(directory, str) or not directory.strip()
+            for directory in settings.disabled_update_checks
+        ):
+            raise ValueError("Disabled update-check directories must be non-empty paths.")
 
         containers_directory = Path(settings.containers_directory).expanduser().resolve()
         if not containers_directory.is_dir():
@@ -99,6 +117,10 @@ class SettingsStore:
             "excluded_directories": [
                 str(Path(directory).expanduser().resolve())
                 for directory in settings.excluded_directories
+            ],
+            "disabled_update_checks": [
+                str(Path(directory).expanduser().resolve())
+                for directory in settings.disabled_update_checks
             ],
         }
         file_descriptor, temporary_name = tempfile.mkstemp(

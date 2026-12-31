@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -20,7 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from docker_manager.project_versions import ProjectVersionCache
-from docker_manager.ui import DockerManagerWindow, Project
+from docker_manager.settings import Settings
+from docker_manager.ui import DockerManagerWindow, EngineJob, Project
 
 
 def test_update_check_refreshes_current_container_version(tmp_path: Path) -> None:
@@ -76,6 +78,7 @@ def test_cached_scan_does_not_enqueue_startup_version_checks(tmp_path: Path) -> 
     window.cards = {}
     window.project_filter = "all"
     window.language = "it"
+    window.settings = Settings(str(tmp_path))
     window.paths = SimpleNamespace(config_directory=tmp_path)
     window.project_version_cache = cache
     window.project_container = QWidget()
@@ -107,6 +110,154 @@ def test_cached_scan_does_not_enqueue_startup_version_checks(tmp_path: Path) -> 
     window._enqueue.assert_not_called()
     window.close()
     application.quit()
+
+
+def test_disabled_project_skips_startup_version_checks(tmp_path: Path) -> None:
+    application = QApplication.instance() or QApplication([])
+    project_directory = tmp_path / "demo"
+    project_directory.mkdir()
+    compose_file = project_directory / "docker-compose.yml"
+    compose_file.write_text("services: {}\n", encoding="utf-8")
+
+    window = DockerManagerWindow.__new__(DockerManagerWindow)
+    QMainWindow.__init__(window)
+    window.projects = {}
+    window.cards = {}
+    window.project_filter = "all"
+    window.language = "it"
+    window.settings = Settings(
+        str(tmp_path),
+        disabled_update_checks=(str(project_directory),),
+    )
+    window.paths = SimpleNamespace(config_directory=tmp_path)
+    window.project_version_cache = ProjectVersionCache(
+        tmp_path / "project-version-cache.json"
+    )
+    window._render_projects = Mock()
+    window._append_log = Mock()
+    window._enqueue = Mock()
+    window._pump_queue = Mock()
+
+    DockerManagerWindow._on_scan_complete(
+        window,
+        {
+            "data": [
+                {
+                    "Name": "demo",
+                    "Directory": str(project_directory),
+                    "ComposeFile": str(compose_file),
+                }
+            ]
+        },
+        None,
+    )
+
+    project = window.projects[str(project_directory.resolve())]
+    assert project.update_checks_disabled
+    assert project.status == "Verifica aggiornamenti disabilitata"
+    window._enqueue.assert_not_called()
+    window.close()
+    application.quit()
+
+
+def test_disabling_project_checks_persists_and_invalidates_cached_status(
+    tmp_path: Path,
+) -> None:
+    project_directory = tmp_path / "demo"
+    project_directory.mkdir()
+    project = Project(
+        name="demo",
+        directory=project_directory,
+        compose_file=project_directory / "docker-compose.yml",
+        status="Aggiornamento disponibile",
+        current_version="1.0",
+        new_version="2.0",
+    )
+    original_settings = Settings(str(tmp_path))
+    settings_store = Mock()
+    window = SimpleNamespace(
+        settings=original_settings,
+        settings_store=settings_store,
+        _show_error=Mock(),
+        _refresh_card=Mock(),
+        _persist_project_version=Mock(),
+    )
+
+    DockerManagerWindow._set_project_update_checks_disabled(window, project, True)
+
+    saved_settings = settings_store.save.call_args.args[0]
+    assert saved_settings == replace(
+        original_settings,
+        disabled_update_checks=(str(project_directory.resolve()),),
+    )
+    assert project.update_checks_disabled
+    assert project.current_version == "N/A"
+    assert project.new_version == "N/A"
+    assert project.status == "Verifica aggiornamenti disabilitata"
+    window._persist_project_version.assert_called_once_with(project)
+    window._show_error.assert_not_called()
+
+
+def test_disabled_project_is_excluded_from_manual_and_bulk_checks(
+    tmp_path: Path,
+) -> None:
+    disabled_project = Project(
+        "disabled",
+        tmp_path / "disabled",
+        tmp_path / "disabled" / "docker-compose.yml",
+        update_checks_disabled=True,
+    )
+    enabled_project = Project(
+        "enabled",
+        tmp_path / "enabled",
+        tmp_path / "enabled" / "docker-compose.yml",
+    )
+    window = SimpleNamespace(
+        _refresh_card=Mock(),
+        _enqueue=Mock(),
+        _append_log=Mock(),
+        _tr=lambda key: key,
+    )
+
+    DockerManagerWindow._check_project(window, disabled_project)
+    DockerManagerWindow._check_projects(
+        window,
+        (disabled_project, enabled_project),
+        None,
+    )
+
+    assert window._enqueue.call_count == 1
+    job = window._enqueue.call_args.args[0]
+    assert isinstance(job, EngineJob)
+    assert job.mode == "Check"
+    assert job.project is enabled_project
+
+
+def test_queued_update_check_is_skipped_if_disabled_before_start(
+    tmp_path: Path,
+) -> None:
+    project = Project(
+        "demo",
+        tmp_path / "demo",
+        tmp_path / "demo" / "docker-compose.yml",
+        status="Verifica aggiornamenti disabilitata",
+        update_checks_disabled=True,
+    )
+    completed = Mock()
+
+    DockerManagerWindow._start_job(
+        SimpleNamespace(),
+        EngineJob("Check", project, completed),
+    )
+    DockerManagerWindow._on_check_complete(
+        SimpleNamespace(),
+        project,
+        {"data": {"Status": "Aggiornamento disponibile"}},
+        None,
+    )
+
+    completed.assert_called_once_with(None, None)
+    assert project.status == "Verifica aggiornamenti disabilitata"
 
 
 def test_filter_chips_show_only_matching_statuses() -> None:

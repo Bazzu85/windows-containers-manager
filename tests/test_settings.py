@@ -13,6 +13,7 @@ def test_missing_settings_default_to_app_directory(tmp_path: Path) -> None:
     assert settings.language is None
     assert settings.log_level == "INFO"
     assert settings.excluded_directories == ()
+    assert settings.disabled_update_checks == ()
 
 
 def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
@@ -24,6 +25,7 @@ def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
         language="it",
         log_level="DEBUG",
         excluded_directories=(str(excluded_directory),),
+        disabled_update_checks=(str(tmp_path / "ignored-updates"),),
     )
 
     store.save(expected)
@@ -33,6 +35,9 @@ def test_settings_round_trip_and_language_override(tmp_path: Path) -> None:
     assert json.loads(settings_file.read_text(encoding="utf-8"))["excluded_directories"] == [
         str(excluded_directory.resolve())
     ]
+    assert json.loads(settings_file.read_text(encoding="utf-8"))[
+        "disabled_update_checks"
+    ] == [str((tmp_path / "ignored-updates").resolve())]
 
 
 def test_invalid_containers_directory_is_rejected(tmp_path: Path) -> None:
@@ -55,4 +60,20 @@ def test_invalid_excluded_directory_setting_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="excluded_directories"):
+        SettingsStore(settings_file, tmp_path).load()
+
+
+def test_invalid_disabled_update_checks_setting_is_rejected(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "containers_directory": str(tmp_path),
+                "disabled_update_checks": ["   "],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="disabled_update_checks"):
         SettingsStore(settings_file, tmp_path).load()

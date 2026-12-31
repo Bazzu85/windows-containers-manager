@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -13,6 +14,7 @@ from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -56,11 +58,17 @@ STATUS_KEYS = {
     "Could not verify": "status_unverifiable",
     "Container non avviato": "status_not_running",
     "Container not running": "status_not_running",
+    "Verifica aggiornamenti disabilitata": "status_updates_disabled",
+    "Update checks disabled": "status_updates_disabled",
     "Non verificato": "status_unknown",
     "Not checked": "status_unknown",
     "Verifica in corso": "status_checking",
     "Checking...": "status_checking",
 }
+
+
+def _normalized_path_key(path: str | Path) -> str:
+    return os.path.normcase(str(Path(path).expanduser().resolve()))
 
 
 @dataclass
@@ -71,6 +79,7 @@ class Project:
     status: str = "Non verificato"
     current_version: str = "N/A"
     new_version: str = "N/A"
+    update_checks_disabled: bool = False
 
 
 @dataclass
@@ -89,6 +98,7 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.language = language
+        self.disabled_update_checks = settings.disabled_update_checks
         self.setWindowTitle(translate(language, "settings"))
         self.setMinimumWidth(540)
 
@@ -192,6 +202,7 @@ class SettingsDialog(QDialog):
                 self.excluded_list.item(index).text()
                 for index in range(self.excluded_list.count())
             ),
+            disabled_update_checks=self.disabled_update_checks,
         )
 
 
@@ -201,11 +212,13 @@ class ProjectCard(QFrame):
         project: Project,
         language: str,
         callbacks: dict[str, Callable[[Project], None]],
+        on_update_checks_toggled: Callable[[Project, bool], None],
     ) -> None:
         super().__init__()
         self.project = project
         self.language = language
         self.callbacks = callbacks
+        self.on_update_checks_toggled = on_update_checks_toggled
         self.setObjectName("projectCard")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -237,8 +250,18 @@ class ProjectCard(QFrame):
         versions.addStretch(1)
         layout.addLayout(versions)
 
+        self.update_checks_checkbox = QCheckBox(
+            translate(language, "disable_update_checks")
+        )
+        self.update_checks_checkbox.setChecked(project.update_checks_disabled)
+        self.update_checks_checkbox.toggled.connect(
+            lambda disabled: on_update_checks_toggled(project, disabled)
+        )
+        layout.addWidget(self.update_checks_checkbox)
+
         actions = QHBoxLayout()
         actions.addStretch(1)
+        self.check_button: QPushButton | None = None
         for action, key in (
             ("check", "check"),
             ("start", "start"),
@@ -252,6 +275,8 @@ class ProjectCard(QFrame):
                 "primaryButton" if action == "update" else "secondaryButton"
             )
             button.clicked.connect(lambda checked=False, name=action: callbacks[name](project))
+            if action == "check":
+                self.check_button = button
             actions.addWidget(button)
         layout.addLayout(actions)
         self.refresh()
@@ -267,6 +292,11 @@ class ProjectCard(QFrame):
             if status_key == "status_update_available"
             else "muted",
         )
+        self.update_checks_checkbox.blockSignals(True)
+        self.update_checks_checkbox.setChecked(self.project.update_checks_disabled)
+        self.update_checks_checkbox.blockSignals(False)
+        if self.check_button is not None:
+            self.check_button.setEnabled(not self.project.update_checks_disabled)
         current = self.project.current_version
         new = self.project.new_version
         self.current_label.setText(
@@ -526,6 +556,10 @@ class DockerManagerWindow(QMainWindow):
             return
 
         previous = self.projects
+        disabled_project_keys = {
+            _normalized_path_key(directory)
+            for directory in self.settings.disabled_update_checks
+        }
         self.projects = {}
         projects_to_load: list[Project] = []
         for item in data:
@@ -540,16 +574,24 @@ class DockerManagerWindow(QMainWindow):
                     directory=directory,
                     compose_file=compose_file,
                 )
-            snapshot = self.project_version_cache.get(project.directory, compose_file)
-            if snapshot is None:
-                project.status = "Non verificato"
+            project.update_checks_disabled = (
+                _normalized_path_key(project.directory) in disabled_project_keys
+            )
+            if project.update_checks_disabled:
+                project.status = "Verifica aggiornamenti disabilitata"
                 project.current_version = "N/A"
                 project.new_version = "N/A"
-                projects_to_load.append(project)
             else:
-                project.status = snapshot.status
-                project.current_version = snapshot.current_version
-                project.new_version = snapshot.new_version
+                snapshot = self.project_version_cache.get(project.directory, compose_file)
+                if snapshot is None:
+                    project.status = "Non verificato"
+                    project.current_version = "N/A"
+                    project.new_version = "N/A"
+                    projects_to_load.append(project)
+                else:
+                    project.status = snapshot.status
+                    project.current_version = snapshot.current_version
+                    project.new_version = snapshot.new_version
             self.projects[str(project.directory.resolve())] = project
         self._render_projects()
         self._append_log(
@@ -600,6 +642,7 @@ class DockerManagerWindow(QMainWindow):
                         "backup": self._backup_project,
                         "update": self._update_project,
                     },
+                    self._set_project_update_checks_disabled,
                 )
                 self.cards[key] = card
                 self.project_layout.addWidget(card)
@@ -649,7 +692,51 @@ class DockerManagerWindow(QMainWindow):
             self._persist_project_version(project)
             self._refresh_card(project)
 
+    def _set_project_update_checks_disabled(
+        self,
+        project: Project,
+        disabled: bool,
+    ) -> None:
+        if project.update_checks_disabled == disabled:
+            return
+
+        disabled_directories = {
+            _normalized_path_key(directory): str(
+                Path(directory).expanduser().resolve()
+            )
+            for directory in self.settings.disabled_update_checks
+        }
+        project_key = _normalized_path_key(project.directory)
+        if disabled:
+            disabled_directories[project_key] = str(project.directory.resolve())
+        else:
+            disabled_directories.pop(project_key, None)
+        new_settings = replace(
+            self.settings,
+            disabled_update_checks=tuple(
+                sorted(disabled_directories.values(), key=os.path.normcase)
+            ),
+        )
+        try:
+            self.settings_store.save(new_settings)
+        except (OSError, ValueError) as error:
+            self._show_error(str(error))
+            self._refresh_card(project)
+            return
+
+        self.settings = new_settings
+        project.update_checks_disabled = disabled
+        project.status = (
+            "Verifica aggiornamenti disabilitata" if disabled else "Non verificato"
+        )
+        project.current_version = "N/A"
+        project.new_version = "N/A"
+        self._persist_project_version(project)
+        self._refresh_card(project)
+
     def _check_project(self, project: Project) -> None:
+        if project.update_checks_disabled:
+            return
         project.status = "Verifica in corso"
         self._refresh_card(project)
         self._enqueue(
@@ -671,6 +758,9 @@ class DockerManagerWindow(QMainWindow):
         projects: tuple[Project, ...],
         completed: Callable[[], None] | None,
     ) -> None:
+        projects = tuple(
+            project for project in projects if not project.update_checks_disabled
+        )
         if not projects:
             if completed:
                 completed()
@@ -704,6 +794,8 @@ class DockerManagerWindow(QMainWindow):
         result: dict[str, object] | None,
         error: str | None,
     ) -> None:
+        if project.update_checks_disabled:
+            return
         if error:
             project.status = "Non verificabile"
             project.new_version = "N/A"
@@ -1049,6 +1141,14 @@ class DockerManagerWindow(QMainWindow):
         return True
 
     def _start_job(self, job: EngineJob) -> None:
+        if (
+            job.mode == "Check"
+            and job.project is not None
+            and job.project.update_checks_disabled
+        ):
+            if job.completed:
+                job.completed(None, None)
+            return
         try:
             powershell = find_powershell()
             project_directory = job.project.directory if job.project else None

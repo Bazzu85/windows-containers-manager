@@ -6,6 +6,7 @@ A Windows desktop application for managing Docker Compose projects. The applicat
 
 - Discover Compose projects in the configured containers directory.
 - Check current and remote image versions and identify available updates. Resolved versions are cached by immutable image ID, while update checks read the version from the image actually running in each container.
+- Disable update checks individually for selected projects from their project card; the setting is preserved between application runs.
 - Filter projects by update availability, stopped state, or verification status.
 - Run `docker compose up`, `docker compose up -d`, stop a running stack, or execute the update sequence (`pull`, `up -d`, and `docker image prune -f`).
 - Create full ZIP backups containing project files and exported named volumes. The backup process checks shared-volume usage and restores previously running containers.
@@ -39,7 +40,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\docker-manager.ps1
 
 The application is designed for portable use from a writable directory. It creates these directories beside the application:
 
-- `config\settings.json` — container directory, excluded directories, optional language override, and log level.
+- `config\settings.json` — container directory, excluded directories, projects with update checks disabled, optional language override, and log level.
 - `config\version-cache.json` — image versions resolved from immutable Docker image IDs, reused on later application starts.
 - `config\project-version-cache.json` — last displayed project versions, reused at startup until the Compose file changes.
 - `config\window.ini` — last window position and size.
