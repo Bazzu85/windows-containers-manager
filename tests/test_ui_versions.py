@@ -73,7 +73,7 @@ def test_update_check_refreshes_current_container_version(tmp_path: Path) -> Non
                 "Status": "Nessun aggiornamento",
                 "CurrentVersion": "2.0.0",
                 "NewVersion": "2.0.0",
-                "ReleaseTypes": ["stable", "nightly"],
+                "VersionChanges": [],
             }
         },
         None,
@@ -81,19 +81,19 @@ def test_update_check_refreshes_current_container_version(tmp_path: Path) -> Non
 
     assert project.current_version == "2.0.0"
     assert project.new_version == "2.0.0"
-    assert project.release_types == ("stable", "nightly")
+    assert project.update_types == ()
     assert project.status == "Nessun aggiornamento"
     window.close()
     application.quit()
 
 
-def test_project_card_shows_a_chip_for_each_release_type(tmp_path: Path) -> None:
+def test_project_card_shows_a_chip_for_each_update_type(tmp_path: Path) -> None:
     application = QApplication.instance() or QApplication([])
     project = Project(
         "demo",
         tmp_path,
         tmp_path / "docker-compose.yml",
-        release_types=("stable", "prerelease"),
+        update_types=("ls_build", "patch"),
     )
     callbacks = {
         action: Mock()
@@ -108,13 +108,13 @@ def test_project_card_shows_a_chip_for_each_release_type(tmp_path: Path) -> None
     }
     card = ProjectCard(project, "it", callbacks, Mock())
 
-    assert [label.text() for label in card.release_type_labels] == [
-        "Stabile",
-        "Pre-release",
+    assert [label.text() for label in card.update_type_labels] == [
+        "Build LS",
+        "Patch",
     ]
-    assert [label.property("releaseType") for label in card.release_type_labels] == [
-        "stable",
-        "prerelease",
+    assert [label.property("updateType") for label in card.update_type_labels] == [
+        "ls_build",
+        "patch",
     ]
     card.close()
     application.quit()
@@ -164,7 +164,7 @@ def test_cached_scan_does_not_enqueue_startup_version_checks(tmp_path: Path) -> 
     assert project.current_version == "1.0"
     assert project.new_version == "2.0"
     assert project.status == "Aggiornamento disponibile"
-    assert project.release_types == ()
+    assert project.update_types == ()
     window._enqueue.assert_not_called()
     window.close()
     application.quit()

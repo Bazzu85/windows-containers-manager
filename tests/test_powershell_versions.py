@@ -57,8 +57,8 @@ if /I "%~2"=="inspect" goto imageinspect
 exit /b 1
 :imageinspect
 if /I "%~5"=="{{{{.Id}}}}" (echo {LOCAL_IMAGE_ID}& exit /b 0)
-if /I "%~5"=="{{{{json .Config.Labels}}}}" if /I "%~3"=="{LOCAL_IMAGE_ID}" (echo {{"org.opencontainers.image.version":"2.5.0"}}& echo label-inspect>>"%DOCKER_MOCK_LOG%"& exit /b 0)
-if /I "%~5"=="{{{{json .Config.Labels}}}}" (echo {{"org.opencontainers.image.version":"2.4.1"}}& echo label-inspect>>"%DOCKER_MOCK_LOG%"& exit /b 0)
+if /I "%~5"=="{{{{json .Config.Labels}}}}" if /I "%~3"=="{LOCAL_IMAGE_ID}" (echo {{"org.opencontainers.image.version":"%DOCKER_MOCK_NEW_VERSION%"}}& echo label-inspect>>"%DOCKER_MOCK_LOG%"& exit /b 0)
+if /I "%~5"=="{{{{json .Config.Labels}}}}" (echo {{"org.opencontainers.image.version":"%DOCKER_MOCK_CURRENT_VERSION%"}}& echo label-inspect>>"%DOCKER_MOCK_LOG%"& exit /b 0)
 if /I "%~5"=="{{{{json .RepoDigests}}}}" (echo ["demo@{REMOTE_DIGEST}"]& exit /b 0)
 exit /b 1
 :buildx
@@ -81,6 +81,8 @@ exit /b 0
     environment["PATH"] = str(docker_directory) + os.pathsep + os.pathsep.join(existing_paths)
     environment["DOCKER_MOCK_LOG"] = str(docker_log)
     environment["DOCKER_MOCK_IMAGE"] = "demo:latest"
+    environment["DOCKER_MOCK_CURRENT_VERSION"] = "2.4.1"
+    environment["DOCKER_MOCK_NEW_VERSION"] = "2.5.0"
 
     def run_engine(mode: str) -> dict[str, object]:
         request = EngineRequest(
@@ -124,15 +126,17 @@ exit /b 0
     assert check_result["data"]["CurrentVersion"] == "2.4.1"
     assert check_result["data"]["NewVersion"] == "2.5.0"
     assert check_result["data"]["Status"] == "Aggiornamento disponibile"
-    assert check_result["data"]["ReleaseTypes"] == ["stable"]
+    assert check_result["data"]["VersionChanges"] == [
+        {"CurrentVersion": "2.4.1", "NewVersion": "2.5.0"}
+    ]
 
-    for image_reference, release_type in (
-        ("linuxserver/sonarr:v4.0.15-ls123", "stable"),
-        ("demo:2.0.0-rc.1", "prerelease"),
-        ("demo:nightly", "nightly"),
-        ("demo:develop", "development"),
-        ("demo:custom-tag", "custom"),
-    ):
-        environment["DOCKER_MOCK_IMAGE"] = image_reference
-        result = run_engine("Check")
-        assert result["data"]["ReleaseTypes"] == [release_type]
+    environment["DOCKER_MOCK_CURRENT_VERSION"] = "0.25.212-ls123"
+    environment["DOCKER_MOCK_NEW_VERSION"] = "0.25.212-ls124"
+    cache_path.unlink()
+    ls_build_result = run_engine("Check")
+    assert ls_build_result["data"]["VersionChanges"] == [
+        {
+            "CurrentVersion": "0.25.212-ls123",
+            "NewVersion": "0.25.212-ls124",
+        }
+    ]

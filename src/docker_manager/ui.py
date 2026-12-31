@@ -47,6 +47,7 @@ from docker_manager.logging_setup import configure_logging
 from docker_manager.paths import AppPaths
 from docker_manager.project_versions import ProjectVersionCache
 from docker_manager.settings import Settings, SettingsStore
+from docker_manager.version_changes import classify_version_change
 
 LOGGER = logging.getLogger("docker_manager")
 READ_ONLY_MODES = {"Scan", "Current", "Check"}
@@ -66,12 +67,13 @@ STATUS_KEYS = {
     "Verifica in corso": "status_checking",
     "Checking...": "status_checking",
 }
-RELEASE_TYPE_KEYS = {
-    "stable": "release_stable",
-    "prerelease": "release_prerelease",
-    "nightly": "release_nightly",
-    "development": "release_development",
-    "custom": "release_custom",
+UPDATE_TYPE_KEYS = {
+    "ls_build": "update_ls_build",
+    "patch": "update_patch",
+    "minor": "update_minor",
+    "major": "update_major",
+    "prerelease": "update_prerelease",
+    "other": "update_other",
 }
 
 
@@ -87,7 +89,7 @@ class Project:
     status: str = "Non verificato"
     current_version: str = "N/A"
     new_version: str = "N/A"
-    release_types: tuple[str, ...] = ()
+    update_types: tuple[str, ...] = ()
     update_checks_disabled: bool = False
 
 
@@ -279,10 +281,10 @@ class ProjectCard(QFrame):
         versions.addWidget(self.new_label)
         versions.addStretch(1)
         layout.addLayout(versions)
-        self.release_types_layout = QHBoxLayout()
-        self.release_types_layout.setSpacing(6)
-        self.release_type_labels: list[QLabel] = []
-        layout.addLayout(self.release_types_layout)
+        self.update_types_layout = QHBoxLayout()
+        self.update_types_layout.setSpacing(6)
+        self.update_type_labels: list[QLabel] = []
+        layout.addLayout(self.update_types_layout)
 
         self.update_checks_checkbox = QCheckBox(
             translate(language, "disable_update_checks")
@@ -341,19 +343,19 @@ class ProjectCard(QFrame):
             f"{translate(self.language, 'new_version')}: "
             f"{'N/A' if new == 'N/A' else new}"
         )
-        for label in self.release_type_labels:
-            self.release_types_layout.removeWidget(label)
+        for label in self.update_type_labels:
+            self.update_types_layout.removeWidget(label)
             label.deleteLater()
-        self.release_type_labels.clear()
-        for release_type in self.project.release_types:
-            translation_key = RELEASE_TYPE_KEYS.get(release_type)
+        self.update_type_labels.clear()
+        for update_type in self.project.update_types:
+            translation_key = UPDATE_TYPE_KEYS.get(update_type)
             if translation_key is None:
                 continue
             label = QLabel(translate(self.language, translation_key))
-            label.setObjectName("releaseTypeChip")
-            label.setProperty("releaseType", release_type)
-            self.release_types_layout.addWidget(label)
-            self.release_type_labels.append(label)
+            label.setObjectName("updateTypeChip")
+            label.setProperty("updateType", update_type)
+            self.update_types_layout.addWidget(label)
+            self.update_type_labels.append(label)
         self.status_label.style().unpolish(self.status_label)
         self.status_label.style().polish(self.status_label)
 
@@ -534,12 +536,13 @@ class DockerManagerWindow(QMainWindow):
             QLabel#statusBadge[state="success"] { color: #86efac; background: #14532d; }
             QLabel#statusBadge[state="warning"] { color: #fde68a; background: #713f12; }
             QLabel#statusBadge[state="muted"] { color: #d1d5db; background: #374151; }
-            QLabel#releaseTypeChip { border-radius: 9px; padding: 2px 7px; font-size: 10px; font-weight: 600; }
-            QLabel#releaseTypeChip[releaseType="stable"] { color: #86efac; background: #14532d; }
-            QLabel#releaseTypeChip[releaseType="prerelease"] { color: #fde68a; background: #713f12; }
-            QLabel#releaseTypeChip[releaseType="nightly"] { color: #c4b5fd; background: #4c1d95; }
-            QLabel#releaseTypeChip[releaseType="development"] { color: #93c5fd; background: #1e3a8a; }
-            QLabel#releaseTypeChip[releaseType="custom"] { color: #d1d5db; background: #374151; }
+            QLabel#updateTypeChip { border-radius: 9px; padding: 2px 7px; font-size: 10px; font-weight: 600; }
+            QLabel#updateTypeChip[updateType="ls_build"] { color: #c4b5fd; background: #4c1d95; }
+            QLabel#updateTypeChip[updateType="patch"] { color: #86efac; background: #14532d; }
+            QLabel#updateTypeChip[updateType="minor"] { color: #93c5fd; background: #1e3a8a; }
+            QLabel#updateTypeChip[updateType="major"] { color: #fde68a; background: #713f12; }
+            QLabel#updateTypeChip[updateType="prerelease"] { color: #f9a8d4; background: #831843; }
+            QLabel#updateTypeChip[updateType="other"] { color: #d1d5db; background: #374151; }
             QLabel#emptyState { color: #9ca3af; padding: 48px; }
             QPushButton { border: 0; border-radius: 8px; padding: 7px 11px; font-weight: 600; }
             QPushButton#filterChip { color: #d1d5db; background: #1f2937; border: 1px solid #374151; border-radius: 14px; padding: 5px 11px; }
@@ -634,20 +637,20 @@ class DockerManagerWindow(QMainWindow):
                 project.status = "Verifica aggiornamenti disabilitata"
                 project.current_version = "N/A"
                 project.new_version = "N/A"
-                project.release_types = ()
+                project.update_types = ()
             else:
                 snapshot = self.project_version_cache.get(project.directory, compose_file)
                 if snapshot is None:
                     project.status = "Non verificato"
                     project.current_version = "N/A"
                     project.new_version = "N/A"
-                    project.release_types = ()
+                    project.update_types = ()
                     projects_to_load.append(project)
                 else:
                     project.status = snapshot.status
                     project.current_version = snapshot.current_version
                     project.new_version = snapshot.new_version
-                    project.release_types = snapshot.release_types
+                    project.update_types = snapshot.update_types
             self.projects[str(project.directory.resolve())] = project
         self._render_projects()
         self._append_log(
@@ -745,7 +748,7 @@ class DockerManagerWindow(QMainWindow):
             project.status = str(data.get("Status", project.status))
             project.current_version = str(data.get("CurrentVersion", "N/A"))
             project.new_version = str(data.get("NewVersion", "N/A"))
-            self._set_project_release_types(project, data)
+            self._set_project_update_types(project, data)
             self._persist_project_version(project)
             self._refresh_card(project)
 
@@ -788,7 +791,7 @@ class DockerManagerWindow(QMainWindow):
         )
         project.current_version = "N/A"
         project.new_version = "N/A"
-        project.release_types = ()
+        project.update_types = ()
         self._persist_project_version(project)
         self._refresh_card(project)
 
@@ -857,17 +860,19 @@ class DockerManagerWindow(QMainWindow):
         if error:
             project.status = "Non verificabile"
             project.new_version = "N/A"
+            project.update_types = ()
             self._append_log(logging.ERROR, "Update check failed for %s: %s", project.name, error)
         else:
             data = result.get("data") if result else None
             if not isinstance(data, dict):
                 project.status = "Non verificabile"
+                project.update_types = ()
                 self._append_log(logging.ERROR, "Invalid update result for %s.", project.name)
             else:
                 project.status = str(data.get("Status", "Non verificabile"))
                 project.current_version = str(data.get("CurrentVersion", "N/A"))
                 project.new_version = str(data.get("NewVersion", "N/A"))
-                self._set_project_release_types(project, data)
+                self._set_project_update_types(project, data)
                 self._append_log(
                     logging.INFO,
                     "Update check for %s: %s.",
@@ -1077,7 +1082,7 @@ class DockerManagerWindow(QMainWindow):
                 project.status = str(data.get("Status", project.status))
                 project.current_version = str(data.get("CurrentVersion", project.current_version))
                 project.new_version = str(data.get("NewVersion", project.new_version))
-                self._set_project_release_types(project, data)
+                self._set_project_update_types(project, data)
                 self._refresh_card(project)
             self._append_log(logging.INFO, "%s: %s", project.name, self._tr("operation_succeeded"))
             self._persist_project_version(project)
@@ -1112,31 +1117,57 @@ class DockerManagerWindow(QMainWindow):
             project.status = str(data.get("Status", project.status))
             project.current_version = str(data.get("CurrentVersion", project.current_version))
             project.new_version = str(data.get("NewVersion", project.new_version))
-            self._set_project_release_types(project, data)
+            self._set_project_update_types(project, data)
             self._persist_project_version(project)
             self._refresh_card(project)
         self._append_log(logging.INFO, "%s completed for %s.", mode, project.name)
 
-    def _set_project_release_types(
+    def _set_project_update_types(
         self,
         project: Project,
         data: dict[str, object],
     ) -> None:
-        release_types = data.get("ReleaseTypes")
-        if release_types is None:
-            return
-        if not isinstance(release_types, list) or any(
-            not isinstance(release_type, str)
-            or release_type not in RELEASE_TYPE_KEYS
-            for release_type in release_types
-        ):
+        version_changes = data.get("VersionChanges", [])
+        if not isinstance(version_changes, list):
             self._append_log(
                 logging.WARNING,
-                "Invalid release types returned for %s.",
+                "Invalid version changes returned for %s.",
                 project.name,
             )
+            project.update_types = (
+                ("other",)
+                if STATUS_KEYS.get(project.status) == "status_update_available"
+                else ()
+            )
             return
-        project.release_types = tuple(dict.fromkeys(release_types))
+
+        update_types = []
+        for change in version_changes:
+            if (
+                not isinstance(change, dict)
+                or not isinstance(change.get("CurrentVersion"), str)
+                or not isinstance(change.get("NewVersion"), str)
+            ):
+                self._append_log(
+                    logging.WARNING,
+                    "Invalid version change returned for %s.",
+                    project.name,
+                )
+                project.update_types = (
+                    ("other",)
+                    if STATUS_KEYS.get(project.status) == "status_update_available"
+                    else ()
+                )
+                return
+            update_type = classify_version_change(
+                change["CurrentVersion"],
+                change["NewVersion"],
+            )
+            if update_type is not None:
+                update_types.append(update_type)
+        if not update_types and STATUS_KEYS.get(project.status) == "status_update_available":
+            update_types.append("other")
+        project.update_types = tuple(dict.fromkeys(update_types))
 
     def _refresh_card(self, project: Project) -> None:
         card = self.cards.get(str(project.directory.resolve()))
@@ -1152,7 +1183,7 @@ class DockerManagerWindow(QMainWindow):
                 project.status,
                 project.current_version,
                 project.new_version,
-                project.release_types,
+                project.update_types,
             )
         except (OSError, ValueError) as error:
             self._append_log(

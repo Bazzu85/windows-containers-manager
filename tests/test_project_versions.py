@@ -23,7 +23,7 @@ def test_project_version_cache_round_trip_and_compose_invalidation(
         "Aggiornamento disponibile",
         "1.0.0",
         "2.0.0",
-        ("stable", "nightly"),
+        ("ls_build", "patch"),
     )
     loaded_cache = ProjectVersionCache(cache_file)
     loaded_cache.load()
@@ -32,7 +32,7 @@ def test_project_version_cache_round_trip_and_compose_invalidation(
     assert snapshot is not None
     assert snapshot.current_version == "1.0.0"
     assert snapshot.new_version == "2.0.0"
-    assert snapshot.release_types == ("stable", "nightly")
+    assert snapshot.update_types == ("ls_build", "patch")
 
     modified_ns = compose_file.stat().st_mtime_ns + 5_000_000_000
     os.utime(compose_file, ns=(modified_ns, modified_ns))
@@ -41,7 +41,7 @@ def test_project_version_cache_round_trip_and_compose_invalidation(
     assert loaded_cache.get(project_directory, compose_file) is None
 
 
-def test_project_version_cache_reads_entries_without_release_types(
+def test_project_version_cache_reads_entries_without_update_types(
     tmp_path: Path,
 ) -> None:
     project_directory = tmp_path / "demo"
@@ -70,4 +70,4 @@ def test_project_version_cache_reads_entries_without_release_types(
 
     snapshot = cache.get(project_directory, compose_file)
     assert snapshot is not None
-    assert snapshot.release_types == ()
+    assert snapshot.update_types == ()
