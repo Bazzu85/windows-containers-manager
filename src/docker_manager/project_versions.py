@@ -13,6 +13,7 @@ class ProjectVersionSnapshot:
     status: str
     current_version: str
     new_version: str
+    release_types: tuple[str, ...]
     compose_modified_ns: int
 
 
@@ -39,6 +40,11 @@ class ProjectVersionCache:
                 or not isinstance(value.get("status"), str)
                 or not isinstance(value.get("current_version"), str)
                 or not isinstance(value.get("new_version"), str)
+                or not isinstance(value.get("release_types", []), list)
+                or any(
+                    not isinstance(release_type, str)
+                    for release_type in value.get("release_types", [])
+                )
                 or not isinstance(value.get("compose_modified_ns"), int)
                 or isinstance(value.get("compose_modified_ns"), bool)
             ):
@@ -47,6 +53,7 @@ class ProjectVersionCache:
                 status=value["status"],
                 current_version=value["current_version"],
                 new_version=value["new_version"],
+                release_types=tuple(value.get("release_types", [])),
                 compose_modified_ns=value["compose_modified_ns"],
             )
         self._projects = projects
@@ -75,15 +82,21 @@ class ProjectVersionCache:
         status: str,
         current_version: str,
         new_version: str,
+        release_types: tuple[str, ...] = (),
     ) -> None:
         if not all(isinstance(value, str) for value in (status, current_version, new_version)):
             raise ValueError("Project version cache values must be strings.")
+        if not isinstance(release_types, tuple) or any(
+            not isinstance(release_type, str) for release_type in release_types
+        ):
+            raise ValueError("Project release types must be a tuple of strings.")
         modified_ns = compose_file.stat().st_mtime_ns
         projects = dict(self._projects)
         projects[self._project_key(project_directory)] = ProjectVersionSnapshot(
             status=status,
             current_version=current_version,
             new_version=new_version,
+            release_types=release_types,
             compose_modified_ns=modified_ns,
         )
         payload = {
@@ -92,6 +105,7 @@ class ProjectVersionCache:
                     "status": snapshot.status,
                     "current_version": snapshot.current_version,
                     "new_version": snapshot.new_version,
+                    "release_types": list(snapshot.release_types),
                     "compose_modified_ns": snapshot.compose_modified_ns,
                 }
                 for directory, snapshot in projects.items()

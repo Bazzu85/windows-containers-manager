@@ -6,6 +6,7 @@ A Windows desktop application for managing Docker Compose projects. The applicat
 
 - Discover Compose projects in the configured containers directory.
 - Check current and remote image versions and identify available updates. Resolved versions are cached by immutable image ID, while update checks read the version from the image actually running in each container.
+- Identify Docker image release channels with dedicated project-card chips: stable (including LinuxServer `-lsNNN` versions), pre-release, nightly, development, or custom.
 - Disable update checks individually for selected projects from their project card; the setting is preserved between application runs.
 - Filter projects by update availability, stopped state, or verification status.
 - Run `docker compose up`, `docker compose up -d`, stop a running stack, or execute the update sequence (`pull`, `up -d`, and `docker image prune -f`).

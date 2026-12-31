@@ -46,11 +46,11 @@ if /I "%~1"=="buildx" goto buildx
 if /I "%~1"=="info" exit /b 0
 exit /b 1
 :compose
-if /I "%~4"=="config" (echo demo:latest& exit /b 0)
+if /I "%~4"=="config" (echo %DOCKER_MOCK_IMAGE%& exit /b 0)
 if /I "%~4"=="ps" (echo container-id& exit /b 0)
 exit /b 1
 :inspect
-if /I "%~2"=="container-id" (echo demo:latest;{IMAGE_ID}& exit /b 0)
+if /I "%~2"=="container-id" (echo %DOCKER_MOCK_IMAGE%;{IMAGE_ID}& exit /b 0)
 exit /b 1
 :image
 if /I "%~2"=="inspect" goto imageinspect
@@ -80,6 +80,7 @@ exit /b 0
         ]
     environment["PATH"] = str(docker_directory) + os.pathsep + os.pathsep.join(existing_paths)
     environment["DOCKER_MOCK_LOG"] = str(docker_log)
+    environment["DOCKER_MOCK_IMAGE"] = "demo:latest"
 
     def run_engine(mode: str) -> dict[str, object]:
         request = EngineRequest(
@@ -123,3 +124,15 @@ exit /b 0
     assert check_result["data"]["CurrentVersion"] == "2.4.1"
     assert check_result["data"]["NewVersion"] == "2.5.0"
     assert check_result["data"]["Status"] == "Aggiornamento disponibile"
+    assert check_result["data"]["ReleaseTypes"] == ["stable"]
+
+    for image_reference, release_type in (
+        ("linuxserver/sonarr:v4.0.15-ls123", "stable"),
+        ("demo:2.0.0-rc.1", "prerelease"),
+        ("demo:nightly", "nightly"),
+        ("demo:develop", "development"),
+        ("demo:custom-tag", "custom"),
+    ):
+        environment["DOCKER_MOCK_IMAGE"] = image_reference
+        result = run_engine("Check")
+        assert result["data"]["ReleaseTypes"] == [release_type]

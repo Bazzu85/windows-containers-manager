@@ -22,7 +22,13 @@ from PySide6.QtWidgets import (
 
 from docker_manager.project_versions import ProjectVersionCache
 from docker_manager.settings import Settings
-from docker_manager.ui import DockerManagerWindow, EngineJob, Project, SettingsDialog
+from docker_manager.ui import (
+    DockerManagerWindow,
+    EngineJob,
+    Project,
+    ProjectCard,
+    SettingsDialog,
+)
 
 
 def test_settings_dialog_returns_selected_backup_retention(tmp_path: Path) -> None:
@@ -67,6 +73,7 @@ def test_update_check_refreshes_current_container_version(tmp_path: Path) -> Non
                 "Status": "Nessun aggiornamento",
                 "CurrentVersion": "2.0.0",
                 "NewVersion": "2.0.0",
+                "ReleaseTypes": ["stable", "nightly"],
             }
         },
         None,
@@ -74,8 +81,42 @@ def test_update_check_refreshes_current_container_version(tmp_path: Path) -> Non
 
     assert project.current_version == "2.0.0"
     assert project.new_version == "2.0.0"
+    assert project.release_types == ("stable", "nightly")
     assert project.status == "Nessun aggiornamento"
     window.close()
+    application.quit()
+
+
+def test_project_card_shows_a_chip_for_each_release_type(tmp_path: Path) -> None:
+    application = QApplication.instance() or QApplication([])
+    project = Project(
+        "demo",
+        tmp_path,
+        tmp_path / "docker-compose.yml",
+        release_types=("stable", "prerelease"),
+    )
+    callbacks = {
+        action: Mock()
+        for action in (
+            "check",
+            "start",
+            "start_detached",
+            "stop",
+            "backup",
+            "update",
+        )
+    }
+    card = ProjectCard(project, "it", callbacks, Mock())
+
+    assert [label.text() for label in card.release_type_labels] == [
+        "Stabile",
+        "Pre-release",
+    ]
+    assert [label.property("releaseType") for label in card.release_type_labels] == [
+        "stable",
+        "prerelease",
+    ]
+    card.close()
     application.quit()
 
 
@@ -123,6 +164,7 @@ def test_cached_scan_does_not_enqueue_startup_version_checks(tmp_path: Path) -> 
     assert project.current_version == "1.0"
     assert project.new_version == "2.0"
     assert project.status == "Aggiornamento disponibile"
+    assert project.release_types == ()
     window._enqueue.assert_not_called()
     window.close()
     application.quit()

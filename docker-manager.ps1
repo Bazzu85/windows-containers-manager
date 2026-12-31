@@ -384,6 +384,62 @@ function Get-RemoteImageVersion {
     return 'N/A'
 }
 
+function Get-ImageReleaseType {
+    param([string]$ImageReference)
+
+    $referenceWithoutDigest = ($ImageReference -split '@', 2)[0]
+    $lastComponent = ($referenceWithoutDigest -split '/')[-1]
+    if ($lastComponent -match ':(?<tag>[^:]+)$') {
+        $tag = $matches.tag.ToLowerInvariant()
+    }
+    elseif ($ImageReference -match '@sha256:') {
+        return 'custom'
+    }
+    else {
+        $tag = 'latest'
+    }
+
+    if (
+        $tag -in @('latest', 'stable', 'release', 'lts') -or
+        $tag -match '^v?\d+\.\d+(?:\.\d+)?(?:-ls\d+)?$'
+    ) {
+        return 'stable'
+    }
+    if ($tag -match '(^|[-_.])(alpha|beta|rc|pre|preview|candidate)([-_.]?\d*)?($|[-_.])') {
+        return 'prerelease'
+    }
+    if ($tag -match '(^|[-_.])(nightly|nightlies|snapshot)([-_.]|$)') {
+        return 'nightly'
+    }
+    if (
+        $tag -match '(^|[-_.])(develop|development|dev|edge|main|master)([-_.]|$)'
+    ) {
+        return 'development'
+    }
+    return 'custom'
+}
+
+function Get-ImageReleaseTypes {
+    param([string[]]$Images)
+
+    $releaseTypes = @(
+        $Images |
+            ForEach-Object { Get-ImageReleaseType -ImageReference $_ } |
+            Select-Object -Unique
+    )
+    return $releaseTypes
+}
+
+function Get-ComposeImageReleaseTypes {
+    param([string]$ComposeFile)
+
+    $images = @(& docker compose -f $ComposeFile config --images 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $images.Count -eq 0) {
+        return @()
+    }
+    return @(Get-ImageReleaseTypes -Images $images)
+}
+
 function Get-CurrentImageVersion {
     param([string]$ComposeFile)
 
@@ -439,6 +495,7 @@ function Get-UpdateStatus {
         Status         = 'Non verificabile'
         CurrentVersion = Get-CurrentImageVersion -ComposeFile $ComposeFile
         NewVersion     = 'N/A'
+        ReleaseTypes   = @(Get-ComposeImageReleaseTypes -ComposeFile $ComposeFile)
     }
 
     $null = & docker info --format '{{.ServerVersion}}' 2>$null
@@ -451,6 +508,7 @@ function Get-UpdateStatus {
         return $notVerifiable
     }
     $images = @($images | Select-Object -Unique)
+    $releaseTypes = @(Get-ImageReleaseTypes -Images $images)
 
     $containerIds = @(& docker compose -f $ComposeFile ps --all --quiet 2>$null)
     if ($LASTEXITCODE -ne 0) {
@@ -567,6 +625,7 @@ function Get-UpdateStatus {
         Status         = $status
         CurrentVersion = if ($currentVersions.Count -gt 0) { $currentVersions -join ', ' } else { 'N/A' }
         NewVersion     = if ($newVersions.Count -gt 0) { $newVersions -join ', ' } else { 'N/A' }
+        ReleaseTypes   = $releaseTypes
     }
 }
 
@@ -942,6 +1001,8 @@ function Start-UpdateChecks {
     $tasks = New-Object 'System.Collections.Generic.List[object]'
     $functionDefinitions = @(
         "function Get-VersionFromLabels {`n$((Get-Command Get-VersionFromLabels -CommandType Function).Definition)`n}"
+        "function Get-ImageReleaseType {`n$((Get-Command Get-ImageReleaseType -CommandType Function).Definition)`n}"
+        "function Get-ImageReleaseTypes {`n$((Get-Command Get-ImageReleaseTypes -CommandType Function).Definition)`n}"
         "function Invoke-RegistryJson {`n$((Get-Command Invoke-RegistryJson -CommandType Function).Definition)`n}"
         "function Get-RegistryImageConfig {`n$((Get-Command Get-RegistryImageConfig -CommandType Function).Definition)`n}"
         "function Get-SourceImageVersion {`n$((Get-Command Get-SourceImageVersion -CommandType Function).Definition)`n}"
@@ -1250,6 +1311,7 @@ function Invoke-EngineMode {
                 Status = 'Non verificato'
                 CurrentVersion = Get-CurrentImageVersion -ComposeFile $composeFile
                 NewVersion = 'N/A'
+                ReleaseTypes = @(Get-ComposeImageReleaseTypes -ComposeFile $composeFile)
             }
         }
         'Check' {
