@@ -385,7 +385,9 @@ class DockerManagerWindow(QMainWindow):
         self.projects: dict[str, Project] = {}
         self.cards: dict[str, ProjectCard] = {}
         self.project_filter = "all"
+        self.update_type_filter = "all"
         self.filter_buttons: dict[str, QPushButton] = {}
+        self.update_type_filter_buttons: dict[str, QPushButton] = {}
         self.job_queue: deque[EngineJob] = deque()
         self.active_jobs: dict[QProcess, dict[str, object]] = {}
         self.max_parallel_checks = 3
@@ -491,6 +493,40 @@ class DockerManagerWindow(QMainWindow):
             filter_row.addWidget(button)
         filter_row.addStretch(1)
         root_layout.addLayout(filter_row)
+
+        self.update_type_filter_container = QWidget()
+        self.update_type_filter_container.setVisible(self.project_filter == "updates")
+        update_type_filter_row = QHBoxLayout(self.update_type_filter_container)
+        update_type_filter_row.setContentsMargins(22, 0, 0, 0)
+        update_type_filter_row.setSpacing(6)
+        update_type_filter_label = QLabel(self._tr("filter_update_type"))
+        update_type_filter_label.setObjectName("projectPath")
+        update_type_filter_row.addWidget(update_type_filter_label)
+        update_type_filter_group = QButtonGroup(self)
+        update_type_filter_group.setExclusive(True)
+        for update_type, translation_key in (
+            ("all", "filter_update_type_all"),
+            ("ls_build", "update_ls_build"),
+            ("patch", "update_patch"),
+            ("minor", "update_minor"),
+            ("major", "update_major"),
+            ("prerelease", "update_prerelease"),
+            ("other", "update_other"),
+        ):
+            button = QPushButton(self._tr(translation_key))
+            button.setObjectName("filterChip")
+            button.setCheckable(True)
+            button.setChecked(update_type == self.update_type_filter)
+            button.clicked.connect(
+                lambda checked=False, selected=update_type: self._set_update_type_filter(
+                    selected
+                )
+            )
+            update_type_filter_group.addButton(button)
+            self.update_type_filter_buttons[update_type] = button
+            update_type_filter_row.addWidget(button)
+        update_type_filter_row.addStretch(1)
+        root_layout.addWidget(self.update_type_filter_container)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -711,24 +747,37 @@ class DockerManagerWindow(QMainWindow):
 
     def _set_project_filter(self, selected_filter: str) -> None:
         self.project_filter = selected_filter
+        if selected_filter != "updates":
+            self.update_type_filter = "all"
+        for update_type, button in self.update_type_filter_buttons.items():
+            button.setChecked(update_type == self.update_type_filter)
+        self._apply_project_filter()
+
+    def _set_update_type_filter(self, selected_filter: str) -> None:
+        self.update_type_filter = selected_filter
         self._apply_project_filter()
 
     def _apply_project_filter(self) -> None:
+        self.update_type_filter_container.setVisible(self.project_filter == "updates")
         visible_count = 0
         for key, project in self.projects.items():
             card = self.cards.get(key)
             if card is None:
                 continue
-            visible = self.project_filter == "all" or (
-                self.project_filter == "updates"
-                and STATUS_KEYS.get(project.status) == "status_update_available"
-            ) or (
-                self.project_filter == "not_running"
-                and STATUS_KEYS.get(project.status) == "status_not_running"
-            ) or (
-                self.project_filter == "unverifiable"
-                and STATUS_KEYS.get(project.status) == "status_unverifiable"
-            )
+            if self.project_filter == "all":
+                visible = True
+            elif self.project_filter == "updates":
+                visible = (
+                    STATUS_KEYS.get(project.status) == "status_update_available"
+                    and (
+                        self.update_type_filter == "all"
+                        or self.update_type_filter in project.update_types
+                    )
+                )
+            elif self.project_filter == "not_running":
+                visible = STATUS_KEYS.get(project.status) == "status_not_running"
+            else:
+                visible = STATUS_KEYS.get(project.status) == "status_unverifiable"
             card.setVisible(visible)
             visible_count += int(visible)
         if self.projects:

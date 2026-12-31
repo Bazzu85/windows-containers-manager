@@ -140,6 +140,7 @@ def test_cached_scan_does_not_enqueue_startup_version_checks(tmp_path: Path) -> 
     window.project_version_cache = cache
     window.project_container = QWidget()
     window.project_layout = QVBoxLayout(window.project_container)
+    window.update_type_filter_container = QWidget()
     window.logger = logging.getLogger("docker_manager.test")
     window.log_view = QPlainTextEdit()
     window.job_queue = deque()
@@ -320,7 +321,13 @@ def test_queued_update_check_is_skipped_if_disabled_before_start(
 
 def test_filter_chips_show_only_matching_statuses() -> None:
     projects = {
-        "update": Project("update", Path("update"), Path("update.yml"), "Update available"),
+        "update": Project(
+            "update",
+            Path("update"),
+            Path("update.yml"),
+            "Update available",
+            update_types=("patch",),
+        ),
         "current": Project("current", Path("current"), Path("current.yml"), "Up to date"),
     }
     cards = {key: Mock() for key in projects}
@@ -330,6 +337,8 @@ def test_filter_chips_show_only_matching_statuses() -> None:
         projects=projects,
         cards=cards,
         filtered_empty_label=empty_state,
+        update_type_filter="all",
+        update_type_filter_container=Mock(),
     )
 
     DockerManagerWindow._apply_project_filter(window)
@@ -337,6 +346,48 @@ def test_filter_chips_show_only_matching_statuses() -> None:
     cards["update"].setVisible.assert_called_once_with(True)
     cards["current"].setVisible.assert_called_once_with(False)
     empty_state.setVisible.assert_called_once_with(False)
+    window.update_type_filter_container.setVisible.assert_called_once_with(True)
+
+
+def test_update_type_filter_shows_only_projects_with_matching_changes() -> None:
+    projects = {
+        "patch": Project(
+            "patch",
+            Path("patch"),
+            Path("patch.yml"),
+            "Update available",
+            update_types=("patch",),
+        ),
+        "major": Project(
+            "major",
+            Path("major"),
+            Path("major.yml"),
+            "Update available",
+            update_types=("major",),
+        ),
+        "current": Project(
+            "current",
+            Path("current"),
+            Path("current.yml"),
+            "Up to date",
+            update_types=("patch",),
+        ),
+    }
+    cards = {key: Mock() for key in projects}
+    window = SimpleNamespace(
+        project_filter="updates",
+        update_type_filter="major",
+        projects=projects,
+        cards=cards,
+        filtered_empty_label=Mock(),
+        update_type_filter_container=Mock(),
+    )
+
+    DockerManagerWindow._apply_project_filter(window)
+
+    cards["patch"].setVisible.assert_called_once_with(False)
+    cards["major"].setVisible.assert_called_once_with(True)
+    cards["current"].setVisible.assert_called_once_with(False)
 
 
 def test_manual_backup_displays_the_created_path(
