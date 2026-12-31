@@ -18,6 +18,14 @@ def test_app_directories_are_created_beside_application(tmp_path: Path) -> None:
     assert paths.settings_file.parent == tmp_path / "config"
 
 
+def test_repository_icon_is_available_to_the_gui() -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    paths = resolve_app_paths(repository_root)
+
+    assert paths.icon_file == repository_root / "assets" / "docker-manager.ico"
+    assert paths.icon_file.is_file()
+
+
 def test_configured_containers_directory_is_validated(tmp_path: Path) -> None:
     containers = tmp_path / "containers"
     containers.mkdir()

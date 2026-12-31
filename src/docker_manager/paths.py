@@ -14,6 +14,7 @@ class AppPaths:
     settings_file: Path
     log_file: Path
     engine_script: Path
+    icon_file: Path
 
 
 def resolve_app_directory() -> Path:
@@ -28,6 +29,9 @@ def resolve_app_paths(app_directory: Path | None = None) -> AppPaths:
     engine_script = bundle_directory / "docker-manager.ps1"
     if not engine_script.is_file():
         engine_script = app_dir / "docker-manager.ps1"
+    icon_file = bundle_directory / "assets" / "docker-manager.ico"
+    if not icon_file.is_file():
+        icon_file = app_dir / "assets" / "docker-manager.ico"
 
     return AppPaths(
         app_directory=app_dir,
@@ -37,6 +41,7 @@ def resolve_app_paths(app_directory: Path | None = None) -> AppPaths:
         settings_file=app_dir / "config" / "settings.json",
         log_file=app_dir / "logs" / "docker-manager.log",
         engine_script=engine_script,
+        icon_file=icon_file,
     )
 
 

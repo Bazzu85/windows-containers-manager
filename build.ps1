@@ -13,8 +13,11 @@ uv run pyinstaller `
     --onefile `
     --windowed `
     --name DockerManager `
+    --icon (Join-Path $PSScriptRoot 'assets\docker-manager.ico') `
     --paths (Join-Path $PSScriptRoot 'src') `
     --add-data "$PSScriptRoot\docker-manager.ps1;." `
+    --add-data "$PSScriptRoot\assets\docker-manager.ico;assets" `
+    --add-data "$PSScriptRoot\assets\docker-manager.svg;assets" `
     --distpath (Join-Path $PSScriptRoot 'dist') `
     --workpath (Join-Path $PSScriptRoot 'build') `
     (Join-Path $PSScriptRoot 'src\docker_manager\main.py')

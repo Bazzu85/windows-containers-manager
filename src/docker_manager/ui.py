@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -306,6 +306,7 @@ class DockerManagerWindow(QMainWindow):
         self.check_all_button: QPushButton
 
         self.setWindowTitle(translate(self.language, "app_title"))
+        self.setWindowIcon(QIcon(str(paths.icon_file)))
         self.resize(1000, 720)
         self.setMinimumSize(700, 520)
         self.setStyleSheet(self._stylesheet())
@@ -615,6 +616,7 @@ class DockerManagerWindow(QMainWindow):
             project.status = "Non verificabile"
             project.new_version = "N/A"
             self._append_log(logging.ERROR, "Update check failed for %s: %s", project.name, error)
+            self._refresh_card(project)
         else:
             data = result.get("data") if result else None
             if not isinstance(data, dict):

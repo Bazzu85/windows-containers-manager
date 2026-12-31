@@ -214,21 +214,98 @@ function Get-SourceImageVersion {
     return 'N/A'
 }
 
+function Get-CachedImageVersion {
+    param([string]$ImageId)
+
+    $cachePath = Join-Path $script:AppDirectory 'config\version-cache.json'
+    if (-not (Test-Path -LiteralPath $cachePath -PathType Leaf)) {
+        return $null
+    }
+
+    try {
+        $cache = Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop |
+            ConvertFrom-Json -ErrorAction Stop
+        $property = $cache.PSObject.Properties[$ImageId]
+        if ($null -ne $property -and $property.Value -is [string] -and $property.Value) {
+            return $property.Value
+        }
+    }
+    catch {
+        Write-Warning "Impossibile leggere la cache delle versioni: $($_.Exception.Message)"
+    }
+    return $null
+}
+
+function Save-CachedImageVersion {
+    param(
+        [string]$ImageId,
+        [string]$Version
+    )
+
+    $configDirectory = Join-Path $script:AppDirectory 'config'
+    $cachePath = Join-Path $configDirectory 'version-cache.json'
+    $lockPath = Join-Path $configDirectory 'version-cache.lock'
+    $lockStream = $null
+    for ($attempt = 0; $attempt -lt 50 -and $null -eq $lockStream; $attempt++) {
+        try {
+            $lockStream = [System.IO.File]::Open(
+                $lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None
+            )
+        }
+        catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    if ($null -eq $lockStream) {
+        Write-Warning 'Impossibile acquisire il blocco della cache delle versioni.'
+        return
+    }
+
+    $temporaryPath = Join-Path $configDirectory ("version-cache_{0}.tmp" -f [guid]::NewGuid().ToString('N'))
+    try {
+        $cache = @{}
+        if (Test-Path -LiteralPath $cachePath -PathType Leaf) {
+            try {
+                $existingCache = Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop |
+                    ConvertFrom-Json -ErrorAction Stop
+                foreach ($property in $existingCache.PSObject.Properties) {
+                    if ($property.Value -is [string]) {
+                        $cache[$property.Name] = $property.Value
+                    }
+                }
+            }
+            catch {
+                Write-Warning "Impossibile leggere la cache delle versioni esistente: $($_.Exception.Message)"
+            }
+        }
+        $cache[$ImageId] = $Version
+        $json = ConvertTo-Json -InputObject $cache -Depth 4
+        [System.IO.File]::WriteAllText(
+            $temporaryPath,
+            $json + [Environment]::NewLine,
+            [System.Text.UTF8Encoding]::new($false)
+        )
+        Move-Item -LiteralPath $temporaryPath -Destination $cachePath -Force -ErrorAction Stop
+    }
+    catch {
+        Write-Warning "Impossibile salvare la cache delle versioni: $($_.Exception.Message)"
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+        $lockStream.Dispose()
+    }
+}
+
 function Get-ImageVersion {
     param(
         [string]$ImageId,
         [string]$ImageReference
     )
-
-    $labelsJson = & docker image inspect $ImageId --format '{{json .Config.Labels}}' 2>$null
-    $labels = $null
-    if ($LASTEXITCODE -eq 0 -and $labelsJson) {
-        $labels = $labelsJson | ConvertFrom-Json -ErrorAction Stop
-        $version = Get-VersionFromLabels -Labels $labels
-        if ($version) {
-            return $version
-        }
-    }
 
     $lastComponent = ($ImageReference -split '/')[-1]
     if ($lastComponent -match ':(?<tag>[^:]+)$' -and $matches.tag -ne 'latest') {
@@ -241,11 +318,36 @@ function Get-ImageVersion {
     else {
         & docker image inspect $ImageId --format '{{.Id}}' 2>$null
     }
+    if ($localImageId -match '^sha256:[0-9a-f]{64}$') {
+        $cachedVersion = Get-CachedImageVersion -ImageId $localImageId
+        if ($cachedVersion) {
+            return $cachedVersion
+        }
+    }
+
+    $imageToInspect = if ($localImageId -match '^sha256:') { $localImageId } else { $ImageId }
+    $labelsJson = & docker image inspect $imageToInspect --format '{{json .Config.Labels}}' 2>$null
+    $labels = $null
+    if ($LASTEXITCODE -eq 0 -and $labelsJson) {
+        $labels = $labelsJson | ConvertFrom-Json -ErrorAction Stop
+        $version = Get-VersionFromLabels -Labels $labels
+        if ($version) {
+            if ($localImageId -match '^sha256:[0-9a-f]{64}$') {
+                Save-CachedImageVersion -ImageId $localImageId -Version $version
+            }
+            return $version
+        }
+    }
+
     if ($null -ne $labels -and $labels.'org.opencontainers.image.source' -and $localImageId -match '^sha256:[0-9a-f]{64}$') {
-        return Get-SourceImageVersion `
+        $version = Get-SourceImageVersion `
             -Source $labels.'org.opencontainers.image.source' `
             -ImageReference $ImageReference `
             -ConfigDigest $localImageId
+        if ($version -and $version -ne 'N/A') {
+            Save-CachedImageVersion -ImageId $localImageId -Version $version
+        }
+        return $version
     }
     return 'N/A'
 }
@@ -294,11 +396,11 @@ function Get-CurrentImageVersion {
 
     $containers = @()
     foreach ($containerId in $containerIds) {
-        $details = & docker inspect $containerId --format '{{.Config.Image}}|{{.Image}}' 2>$null
+        $details = & docker inspect $containerId --format '{{.Config.Image}};{{.Image}}' 2>$null
         if ($LASTEXITCODE -ne 0) {
             continue
         }
-        $parts = $details -split '\|', 2
+        $parts = $details -split ';', 2
         if ($parts.Count -eq 2) {
             $containers += [PSCustomObject]@{
                 ImageReference = $parts[0]
@@ -354,13 +456,13 @@ function Get-UpdateStatus {
     $containers = @()
     $verificationFailed = $false
     foreach ($containerId in $containerIds) {
-        $containerDetails = & docker inspect $containerId --format '{{.Config.Image}}|{{.Image}}' 2>$null
+        $containerDetails = & docker inspect $containerId --format '{{.Config.Image}};{{.Image}}' 2>$null
         if ($LASTEXITCODE -ne 0) {
             $verificationFailed = $true
             continue
         }
 
-        $details = $containerDetails -split '\|', 2
+        $details = $containerDetails -split ';', 2
         if ($details.Count -ne 2) {
             $verificationFailed = $true
             continue
