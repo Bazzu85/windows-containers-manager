@@ -32,6 +32,45 @@ def set_windows_app_user_model_id() -> None:
         )
 
 
+def ensure_windows_taskbar_button(window_handle: int) -> None:
+    if sys.platform != "win32":
+        return
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    get_window_long = user32.GetWindowLongPtrW
+    get_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    get_window_long.restype = ctypes.c_ssize_t
+    set_window_long = user32.SetWindowLongPtrW
+    set_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    set_window_long.restype = ctypes.c_ssize_t
+    set_window_pos = user32.SetWindowPos
+    set_window_pos.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    set_window_pos.restype = ctypes.c_int
+
+    extended_style_index = -20
+    app_window_style = 0x00040000
+    tool_window_style = 0x00000080
+    ctypes.set_last_error(0)
+    current_style = get_window_long(window_handle, extended_style_index)
+    if current_style == 0 and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    updated_style = (current_style | app_window_style) & ~tool_window_style
+    ctypes.set_last_error(0)
+    previous_style = set_window_long(window_handle, extended_style_index, updated_style)
+    if previous_style == 0 and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not set_window_pos(window_handle, None, 0, 0, 0, 0, 0x0027):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def main() -> int:
     paths = resolve_app_paths()
     try:
@@ -75,6 +114,11 @@ def main() -> int:
         )
         return 1
     window.show()
+    window.setWindowIcon(application.windowIcon())
+    try:
+        ensure_windows_taskbar_button(int(window.winId()))
+    except (AttributeError, OSError) as error:
+        logger.warning("Could not force the Docker Manager taskbar button: %s", error)
     return application.exec()
 
 

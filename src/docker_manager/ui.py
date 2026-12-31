@@ -9,9 +9,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
+from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -41,6 +42,7 @@ from docker_manager.engine import (
 from docker_manager.i18n import resolve_language, translate
 from docker_manager.logging_setup import configure_logging
 from docker_manager.paths import AppPaths
+from docker_manager.project_versions import ProjectVersionCache
 from docker_manager.settings import Settings, SettingsStore
 
 LOGGER = logging.getLogger("docker_manager")
@@ -242,10 +244,13 @@ class ProjectCard(QFrame):
             ("start", "start"),
             ("start_detached", "start_detached"),
             ("stop", "stop"),
+            ("backup", "backup"),
             ("update", "update"),
         ):
             button = QPushButton(translate(language, key))
-            button.setObjectName("primaryButton" if action == "update" else "secondaryButton")
+            button.setObjectName(
+                "primaryButton" if action == "update" else "secondaryButton"
+            )
             button.clicked.connect(lambda checked=False, name=action: callbacks[name](project))
             actions.addWidget(button)
         layout.addLayout(actions)
@@ -291,8 +296,17 @@ class DockerManagerWindow(QMainWindow):
         self.system_locale = system_locale
         self.language = resolve_language(settings.language, system_locale)
         self.logger = configure_logging(paths.log_file, settings.log_level)
+        self.project_version_cache = ProjectVersionCache(
+            paths.config_directory / "project-version-cache.json"
+        )
+        try:
+            self.project_version_cache.load()
+        except (OSError, ValueError) as error:
+            self.logger.warning("Could not load project version cache: %s", error)
         self.projects: dict[str, Project] = {}
         self.cards: dict[str, ProjectCard] = {}
+        self.project_filter = "all"
+        self.filter_buttons: dict[str, QPushButton] = {}
         self.job_queue: deque[EngineJob] = deque()
         self.active_jobs: dict[QProcess, dict[str, object]] = {}
         self.max_parallel_checks = 3
@@ -302,6 +316,7 @@ class DockerManagerWindow(QMainWindow):
         self.project_container: QWidget
         self.directory_value: QLabel
         self.empty_label: QLabel
+        self.filtered_empty_label: QLabel
         self.update_all_button: QPushButton
         self.check_all_button: QPushButton
 
@@ -311,6 +326,7 @@ class DockerManagerWindow(QMainWindow):
         self.setMinimumSize(700, 520)
         self.setStyleSheet(self._stylesheet())
         self._build_ui()
+        self._restore_window_geometry()
         self._append_log(
             logging.INFO,
             "Application started. PowerShell engine: %s",
@@ -321,6 +337,7 @@ class DockerManagerWindow(QMainWindow):
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("centralWidget")
+        self.filter_buttons = {}
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(18, 16, 18, 14)
         root_layout.setSpacing(10)
@@ -371,6 +388,31 @@ class DockerManagerWindow(QMainWindow):
         toolbar.addWidget(self.update_all_button)
         root_layout.addLayout(toolbar)
 
+        filter_row = QHBoxLayout()
+        filter_label = QLabel(self._tr("filter_projects"))
+        filter_label.setObjectName("sectionTitle")
+        filter_row.addWidget(filter_label)
+        filter_group = QButtonGroup(self)
+        filter_group.setExclusive(True)
+        for name, translation_key in (
+            ("all", "filter_all"),
+            ("updates", "filter_updates"),
+            ("not_running", "filter_not_running"),
+            ("unverifiable", "filter_unverifiable"),
+        ):
+            button = QPushButton(self._tr(translation_key))
+            button.setObjectName("filterChip")
+            button.setCheckable(True)
+            button.setChecked(name == self.project_filter)
+            button.clicked.connect(
+                lambda checked=False, selected=name: self._set_project_filter(selected)
+            )
+            filter_group.addButton(button)
+            self.filter_buttons[name] = button
+            filter_row.addWidget(button)
+        filter_row.addStretch(1)
+        root_layout.addLayout(filter_row)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -417,6 +459,9 @@ class DockerManagerWindow(QMainWindow):
             QLabel#statusBadge[state="muted"] { color: #d1d5db; background: #374151; }
             QLabel#emptyState { color: #9ca3af; padding: 48px; }
             QPushButton { border: 0; border-radius: 8px; padding: 7px 11px; font-weight: 600; }
+            QPushButton#filterChip { color: #d1d5db; background: #1f2937; border: 1px solid #374151; border-radius: 14px; padding: 5px 11px; }
+            QPushButton#filterChip:hover { border-color: #60a5fa; }
+            QPushButton#filterChip:checked { color: #ffffff; background: #1d4ed8; border-color: #60a5fa; }
             QPushButton#primaryButton { color: #ffffff; background: #2563eb; }
             QPushButton#primaryButton:hover { background: #1d4ed8; }
             QPushButton#secondaryButton { color: #e5e7eb; background: #374151; }
@@ -482,17 +527,29 @@ class DockerManagerWindow(QMainWindow):
 
         previous = self.projects
         self.projects = {}
+        projects_to_load: list[Project] = []
         for item in data:
             if not isinstance(item, dict):
                 continue
             directory = Path(str(item.get("Directory", "")))
+            compose_file = Path(str(item.get("ComposeFile", "")))
             project = previous.get(str(directory.resolve()))
             if project is None:
                 project = Project(
                     name=str(item.get("Name", directory.name)),
                     directory=directory,
-                    compose_file=Path(str(item.get("ComposeFile", ""))),
+                    compose_file=compose_file,
                 )
+            snapshot = self.project_version_cache.get(project.directory, compose_file)
+            if snapshot is None:
+                project.status = "Non verificato"
+                project.current_version = "N/A"
+                project.new_version = "N/A"
+                projects_to_load.append(project)
+            else:
+                project.status = snapshot.status
+                project.current_version = snapshot.current_version
+                project.new_version = snapshot.new_version
             self.projects[str(project.directory.resolve())] = project
         self._render_projects()
         self._append_log(
@@ -500,7 +557,7 @@ class DockerManagerWindow(QMainWindow):
             "Project scan completed: %d project(s) found.",
             len(self.projects),
         )
-        for project in self.projects.values():
+        for project in projects_to_load:
             self._enqueue(
                 EngineJob(
                     "Current",
@@ -519,10 +576,16 @@ class DockerManagerWindow(QMainWindow):
             if widget is not None:
                 widget.deleteLater()
         self.cards.clear()
+        self.empty_label = QLabel(self._tr("empty"), self.project_container)
+        self.empty_label.setObjectName("emptyState")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.filtered_empty_label = QLabel(
+            self._tr("no_filtered_projects"),
+            self.project_container,
+        )
+        self.filtered_empty_label.setObjectName("emptyState")
+        self.filtered_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if not self.projects:
-            self.empty_label = QLabel(self._tr("empty"))
-            self.empty_label.setObjectName("emptyState")
-            self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.project_layout.addWidget(self.empty_label)
         else:
             for key, project in self.projects.items():
@@ -534,12 +597,40 @@ class DockerManagerWindow(QMainWindow):
                         "start": lambda item: self._run_operation(item, "Up"),
                         "start_detached": lambda item: self._run_operation(item, "Detached"),
                         "stop": lambda item: self._run_operation(item, "Stop"),
+                        "backup": self._backup_project,
                         "update": self._update_project,
                     },
                 )
                 self.cards[key] = card
                 self.project_layout.addWidget(card)
+            self.project_layout.addWidget(self.filtered_empty_label)
         self.project_layout.addStretch(1)
+        self._apply_project_filter()
+
+    def _set_project_filter(self, selected_filter: str) -> None:
+        self.project_filter = selected_filter
+        self._apply_project_filter()
+
+    def _apply_project_filter(self) -> None:
+        visible_count = 0
+        for key, project in self.projects.items():
+            card = self.cards.get(key)
+            if card is None:
+                continue
+            visible = self.project_filter == "all" or (
+                self.project_filter == "updates"
+                and STATUS_KEYS.get(project.status) == "status_update_available"
+            ) or (
+                self.project_filter == "not_running"
+                and STATUS_KEYS.get(project.status) == "status_not_running"
+            ) or (
+                self.project_filter == "unverifiable"
+                and STATUS_KEYS.get(project.status) == "status_unverifiable"
+            )
+            card.setVisible(visible)
+            visible_count += int(visible)
+        if self.projects:
+            self.filtered_empty_label.setVisible(visible_count == 0)
 
     def _on_current_complete(
         self,
@@ -555,6 +646,7 @@ class DockerManagerWindow(QMainWindow):
             project.status = str(data.get("Status", project.status))
             project.current_version = str(data.get("CurrentVersion", "N/A"))
             project.new_version = str(data.get("NewVersion", "N/A"))
+            self._persist_project_version(project)
             self._refresh_card(project)
 
     def _check_project(self, project: Project) -> None:
@@ -616,7 +708,6 @@ class DockerManagerWindow(QMainWindow):
             project.status = "Non verificabile"
             project.new_version = "N/A"
             self._append_log(logging.ERROR, "Update check failed for %s: %s", project.name, error)
-            self._refresh_card(project)
         else:
             data = result.get("data") if result else None
             if not isinstance(data, dict):
@@ -632,7 +723,50 @@ class DockerManagerWindow(QMainWindow):
                     project.name,
                     project.status,
                 )
+        self._persist_project_version(project)
         self._refresh_card(project)
+
+    def _backup_project(self, project: Project) -> None:
+        self._append_log(logging.INFO, "Starting manual backup for %s.", project.name)
+        self._enqueue(
+            EngineJob(
+                "Backup",
+                project,
+                completed=lambda result, error: self._on_manual_backup_complete(
+                    project, result, error
+                ),
+            )
+        )
+
+    def _on_manual_backup_complete(
+        self,
+        project: Project,
+        result: dict[str, object] | None,
+        error: str | None,
+    ) -> None:
+        data = result.get("data") if result else None
+        backup_path = data.get("BackupPath") if isinstance(data, dict) else None
+        if error or not isinstance(backup_path, str) or not backup_path:
+            message = error or "The PowerShell engine did not return a backup path."
+            self._append_log(
+                logging.ERROR,
+                "Manual backup failed for %s: %s",
+                project.name,
+                message,
+            )
+            self._show_error(f"{self._tr('operation_failed')}: {message}")
+            return
+
+        self._append_log(
+            logging.INFO,
+            self._tr("backup_created", path=backup_path),
+        )
+        QMessageBox.information(
+            self,
+            self._tr("backup_created_title"),
+            f"{self._tr('backup_created', path=backup_path)}\n"
+            f"{self._tr('backup_location', directory=str(Path(backup_path).parent))}",
+        )
 
     def _update_project(self, project: Project) -> None:
         answer = QMessageBox.question(
@@ -794,6 +928,7 @@ class DockerManagerWindow(QMainWindow):
                 project.new_version = str(data.get("NewVersion", project.new_version))
                 self._refresh_card(project)
             self._append_log(logging.INFO, "%s: %s", project.name, self._tr("operation_succeeded"))
+            self._persist_project_version(project)
         self._refresh_card(project)
         if completed:
             completed()
@@ -825,6 +960,7 @@ class DockerManagerWindow(QMainWindow):
             project.status = str(data.get("Status", project.status))
             project.current_version = str(data.get("CurrentVersion", project.current_version))
             project.new_version = str(data.get("NewVersion", project.new_version))
+            self._persist_project_version(project)
             self._refresh_card(project)
         self._append_log(logging.INFO, "%s completed for %s.", mode, project.name)
 
@@ -832,6 +968,44 @@ class DockerManagerWindow(QMainWindow):
         card = self.cards.get(str(project.directory.resolve()))
         if card:
             card.refresh()
+            self._apply_project_filter()
+
+    def _persist_project_version(self, project: Project) -> None:
+        try:
+            self.project_version_cache.save(
+                project.directory,
+                project.compose_file,
+                project.status,
+                project.current_version,
+                project.new_version,
+            )
+        except (OSError, ValueError) as error:
+            self._append_log(
+                logging.WARNING,
+                "Could not save cached versions for %s: %s",
+                project.name,
+                error,
+            )
+
+    def _restore_window_geometry(self) -> None:
+        settings = QSettings(
+            str(self.paths.config_directory / "window.ini"),
+            QSettings.Format.IniFormat,
+        )
+        geometry = settings.value("window/geometry")
+        if geometry is not None and not self.restoreGeometry(geometry):
+            self.logger.warning("Could not restore saved window geometry.")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        settings = QSettings(
+            str(self.paths.config_directory / "window.ini"),
+            QSettings.Format.IniFormat,
+        )
+        settings.setValue("window/geometry", self.saveGeometry())
+        settings.sync()
+        if settings.status() != QSettings.Status.NoError:
+            self.logger.error("Could not save window geometry.")
+        super().closeEvent(event)
 
     def _enqueue(self, job: EngineJob) -> None:
         self.job_queue.append(job)
